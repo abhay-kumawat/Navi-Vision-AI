@@ -1,0 +1,748 @@
+"""
+FastAPI backend for NaviVision AI 2.0 — Personal Visual Intelligence Companion.
+Preserves all Live Object Monitor endpoints (/api/models/status, /api/detect, /ws/live-detection)
+and adds endpoints for Live AI Companion, Personal Object Memory, Smart Haptic Awareness,
+Indian Smart Travel, Ask My Helper, Campus Indoor Guide, and Visual Moments.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter, deque
+import json
+import time
+from typing import Any, Dict, List, Optional
+
+import cv2
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+import numpy as np
+from pydantic import BaseModel, Field
+
+from backend.database import (
+    add_contact,
+    clear_memories,
+    create_helper_request,
+    delete_campus_location,
+    delete_contact,
+    delete_memory,
+    delete_moment,
+    get_recent_memories,
+    init_db,
+    list_campus_locations,
+    list_contacts,
+    list_helper_requests,
+    list_moments,
+    save_memory,
+    save_moment,
+    search_memories,
+    upsert_campus_location,
+)
+from backend.detector import detector
+from backend.tracker import ByteTracker
+from backend.vision_services import (
+    analyze_awareness,
+    analyze_indian_currency,
+    analyze_travel_sign,
+    answer_companion_question,
+    generate_aruco_png,
+    get_companion_session,
+    identify_campus_marker,
+    ocr_engine,
+)
+
+app = FastAPI(title="NaviVision AI 2.0 API", version="2.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+_rest_trackers: Dict[str, ByteTracker] = {}
+_MAX_REST_SESSIONS = 32
+
+
+def _get_rest_tracker(session_id: str) -> ByteTracker:
+    if session_id not in _rest_trackers:
+        if len(_rest_trackers) >= _MAX_REST_SESSIONS:
+            _rest_trackers.pop(next(iter(_rest_trackers)), None)
+        _rest_trackers[session_id] = ByteTracker()
+    return _rest_trackers[session_id]
+
+
+def _decode_jpeg_bytes(raw: bytes, max_dim: int = 960) -> np.ndarray:
+    if not raw:
+        raise ValueError("Empty image payload")
+    arr = np.frombuffer(raw, dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError("Invalid image payload")
+    h, w = img.shape[:2]
+    if max(h, w) > max_dim:
+        scale = max_dim / max(h, w)
+        img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    return img
+
+
+@app.on_event("startup")
+async def warmup_services() -> None:
+    await asyncio.to_thread(init_db)
+    await asyncio.to_thread(detector.ensure_loaded)
+
+
+# ==============================================================================
+# 1. Existing Live Object Monitor & Core Detection Endpoints
+# ==============================================================================
+
+@app.get("/api/models/status")
+async def models_status() -> dict:
+    return await asyncio.to_thread(detector.get_status)
+
+
+@app.post("/api/detect")
+async def detect_image(
+    file: UploadFile = File(...),
+    conf: float = Form(0.35),
+    iou: float = Form(0.45),
+    imgsz: int = Form(480),
+    track: bool = Form(False),
+    session_id: Optional[str] = Form(None),
+) -> dict:
+    raw = await file.read()
+    try:
+        bgr = _decode_jpeg_bytes(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    imgsz = max(320, min(960, (imgsz // 32) * 32))
+    conf = max(0.1, min(0.95, conf))
+    iou = max(0.1, min(0.95, iou))
+
+    try:
+        raw_dets, inf_ms = await asyncio.to_thread(
+            detector.detect_frame, bgr, conf, iou, imgsz, 0.15 if track else conf
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    h, w = bgr.shape[:2]
+    if track:
+        tracker = _get_rest_tracker(session_id or "default")
+        tracked = tracker.update(raw_dets, w, h, conf_thresh=conf)
+    else:
+        tracked = []
+        for idx, (box, score, cid, cname) in enumerate(raw_dets, start=1):
+            if score < conf:
+                continue
+            x1, y1, x2, y2 = [float(v) for v in box]
+            tracked.append({
+                "track_id": idx,
+                "display_id": f"{cname.upper()} #{idx:02d}",
+                "class_id": cid,
+                "class_name": cname,
+                "confidence": round(score, 4),
+                "bbox": [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
+                "bbox_norm": [
+                    round(x1 / max(1, w), 4),
+                    round(y1 / max(1, h), 4),
+                    round(max(0.0, x2 - x1) / max(1, w), 4),
+                    round(max(0.0, y2 - y1) / max(1, h), 4),
+                ],
+                "position": "Center",
+                "movement": "Stationary",
+                "trail": [],
+                "status": "detected",
+            })
+
+    counts = dict(Counter(d["class_name"] for d in tracked))
+    status_info = detector.get_status()
+    return {
+        "frame_width": w,
+        "frame_height": h,
+        "inference_ms": round(inf_ms, 1),
+        "counts": counts,
+        "detections": tracked,
+        "model": status_info["model"],
+        "device": status_info["device"],
+    }
+
+
+@app.websocket("/ws/live-detection")
+async def ws_live_detection(websocket: WebSocket) -> None:
+    await websocket.accept()
+    tracker = ByteTracker()
+    conf_thresh = 0.35
+    iou_thresh = 0.45
+    imgsz = 480
+    frame_seq = 0
+    recent_times: deque[float] = deque(maxlen=15)
+
+    latest_bytes: Optional[bytes] = None
+    frame_event = asyncio.Event()
+    closed = False
+
+    status_info = await asyncio.to_thread(detector.get_status)
+    await websocket.send_json({"type": "status", **status_info})
+
+    async def receiver() -> None:
+        nonlocal latest_bytes, conf_thresh, iou_thresh, imgsz, closed
+        try:
+            while True:
+                msg = await websocket.receive()
+                if msg["type"] == "websocket.disconnect":
+                    break
+                if msg.get("bytes") is not None:
+                    latest_bytes = msg["bytes"]
+                    frame_event.set()
+                elif msg.get("text") is not None:
+                    try:
+                        payload = json.loads(msg["text"])
+                    except json.JSONDecodeError:
+                        continue
+                    mtype = payload.get("type")
+                    if mtype == "config":
+                        if "conf" in payload:
+                            conf_thresh = max(0.1, min(0.95, float(payload["conf"])))
+                        if "iou" in payload:
+                            iou_thresh = max(0.1, min(0.95, float(payload["iou"])))
+                        if "imgsz" in payload:
+                            raw_sz = int(payload["imgsz"])
+                            imgsz = max(320, min(960, (raw_sz // 32) * 32))
+                        if payload.get("reset_tracker"):
+                            tracker.reset()
+                    elif mtype == "ping":
+                        await websocket.send_json({"type": "pong", "ts": time.time()})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            closed = True
+            frame_event.set()
+
+    recv_task = asyncio.create_task(receiver())
+    try:
+        while not closed:
+            await frame_event.wait()
+            if closed:
+                break
+            frame_event.clear()
+            raw = latest_bytes
+            latest_bytes = None
+            if raw is None:
+                continue
+
+            frame_seq += 1
+            try:
+                bgr = _decode_jpeg_bytes(raw)
+            except ValueError:
+                await websocket.send_json({"type": "error", "message": "Invalid JPEG frame"})
+                continue
+
+            h, w = bgr.shape[:2]
+            try:
+                raw_dets, inf_ms = await asyncio.to_thread(
+                    detector.detect_frame, bgr, conf_thresh, iou_thresh, imgsz, 0.15
+                )
+            except RuntimeError as exc:
+                await websocket.send_json({"type": "error", "message": str(exc)})
+                continue
+
+            tracked = tracker.update(raw_dets, w, h, conf_thresh=conf_thresh)
+            now = time.time()
+            recent_times.append(now)
+            if len(recent_times) >= 2:
+                span = recent_times[-1] - recent_times[0]
+                proc_fps = round((len(recent_times) - 1) / span, 1) if span > 0 else 0.0
+            else:
+                proc_fps = round(1000.0 / max(1.0, inf_ms), 1)
+
+            counts = dict(Counter(d["class_name"] for d in tracked))
+            await websocket.send_json({
+                "type": "detections",
+                "frame_id": frame_seq,
+                "timestamp": round(now, 3),
+                "frame_width": w,
+                "frame_height": h,
+                "inference_ms": round(inf_ms, 1),
+                "processing_fps": proc_fps,
+                "counts": counts,
+                "unique_ids": len({d["track_id"] for d in tracked}),
+                "detections": tracked,
+            })
+    except WebSocketDisconnect:
+        pass
+    finally:
+        closed = True
+        recv_task.cancel()
+
+
+# ==============================================================================
+# 2. Proactive AI Vision Companion
+# ==============================================================================
+
+class CompanionQuestionBody(BaseModel):
+    question: str = Field(..., min_length=1, max_length=500)
+    session_id: str = "companion"
+    detections: List[dict] = Field(default_factory=list)
+    ocr_text: str = ""
+
+
+@app.post("/api/companion/analyze")
+async def companion_analyze(
+    file: UploadFile = File(...),
+    session_id: str = Form("companion"),
+    mode: str = Form("continuous"),
+    conf: float = Form(0.32),
+    cooldown_sec: float = Form(4.0),
+    check_text: bool = Form(False),
+) -> dict:
+    raw = await file.read()
+    try:
+        bgr = _decode_jpeg_bytes(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    h, w = bgr.shape[:2]
+    try:
+        raw_dets, inf_ms = await asyncio.to_thread(detector.detect_frame, bgr, conf, 0.45, 480, 0.15)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    tracker = _get_rest_tracker(f"cmp:{session_id}")
+    tracked = tracker.update(raw_dets, w, h, conf_thresh=conf)
+
+    ocr_text = ""
+    if check_text:
+        ocr_res = await asyncio.to_thread(ocr_engine.read, bgr)
+        ocr_text = ocr_res.get("text", "")
+
+    sess = get_companion_session(session_id)
+    narration = sess.evaluate(tracked, ocr_text=ocr_text, mode=mode, cooldown_sec=cooldown_sec)
+    return {
+        "frame_width": w,
+        "frame_height": h,
+        "inference_ms": round(inf_ms, 1),
+        "detections": tracked,
+        "ocr_text": ocr_text,
+        **narration,
+    }
+
+
+@app.post("/api/companion/question")
+async def companion_question(body: CompanionQuestionBody) -> dict:
+    return await asyncio.to_thread(
+        answer_companion_question,
+        body.question,
+        body.detections,
+        body.ocr_text,
+        body.session_id,
+    )
+
+
+@app.websocket("/ws/live-companion")
+async def ws_live_companion(websocket: WebSocket) -> None:
+    await websocket.accept()
+    session_id = f"ws_{int(time.time() * 1000)}"
+    tracker = ByteTracker()
+    sess = get_companion_session(session_id)
+
+    conf_thresh = 0.32
+    imgsz = 480
+    mode = "continuous"  # continuous | quiet | important | new
+    cooldown_sec = 4.0
+    check_signboard = True
+    frame_seq = 0
+    recent_times: deque[float] = deque(maxlen=15)
+
+    latest_bytes: Optional[bytes] = None
+    frame_event = asyncio.Event()
+    closed = False
+
+    status_info = await asyncio.to_thread(detector.get_status)
+    await websocket.send_json({"type": "status", **status_info})
+
+    async def receiver() -> None:
+        nonlocal latest_bytes, conf_thresh, imgsz, mode, cooldown_sec, check_signboard, closed
+        try:
+            while True:
+                msg = await websocket.receive()
+                if msg["type"] == "websocket.disconnect":
+                    break
+                if msg.get("bytes") is not None:
+                    latest_bytes = msg["bytes"]
+                    frame_event.set()
+                elif msg.get("text") is not None:
+                    try:
+                        payload = json.loads(msg["text"])
+                    except json.JSONDecodeError:
+                        continue
+                    mtype = payload.get("type")
+                    if mtype == "config":
+                        if "conf" in payload:
+                            conf_thresh = max(0.15, min(0.95, float(payload["conf"])))
+                        if "imgsz" in payload:
+                            raw_sz = int(payload["imgsz"])
+                            imgsz = max(320, min(960, (raw_sz // 32) * 32))
+                        if "mode" in payload and payload["mode"] in ("continuous", "quiet", "important", "new"):
+                            mode = payload["mode"]
+                        if "cooldown_sec" in payload:
+                            cooldown_sec = max(1.0, min(30.0, float(payload["cooldown_sec"])))
+                        if "check_signboard" in payload:
+                            check_signboard = bool(payload["check_signboard"])
+                        if payload.get("reset_tracker"):
+                            tracker.reset()
+                    elif mtype == "question":
+                        q = str(payload.get("question", "")).strip()
+                        ans = await asyncio.to_thread(
+                            answer_companion_question, q, sess.last_detections, sess.last_ocr_text, session_id
+                        )
+                        await websocket.send_json({"type": "answer", "question": q, **ans})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            closed = True
+            frame_event.set()
+
+    recv_task = asyncio.create_task(receiver())
+    try:
+        while not closed:
+            await frame_event.wait()
+            if closed:
+                break
+            frame_event.clear()
+            raw = latest_bytes
+            latest_bytes = None
+            if raw is None:
+                continue
+
+            frame_seq += 1
+            try:
+                bgr = _decode_jpeg_bytes(raw)
+            except ValueError:
+                await websocket.send_json({"type": "error", "message": "Invalid JPEG frame"})
+                continue
+
+            h, w = bgr.shape[:2]
+            try:
+                raw_dets, inf_ms = await asyncio.to_thread(
+                    detector.detect_frame, bgr, conf_thresh, 0.45, imgsz, 0.15
+                )
+            except RuntimeError as exc:
+                await websocket.send_json({"type": "error", "message": str(exc)})
+                continue
+
+            tracked = tracker.update(raw_dets, w, h, conf_thresh=conf_thresh)
+            ocr_text = ""
+            if check_signboard and frame_seq % 6 == 0:
+                ocr_res = await asyncio.to_thread(ocr_engine.read, bgr)
+                ocr_text = ocr_res.get("text", "")
+
+            narration = sess.evaluate(tracked, ocr_text=ocr_text, mode=mode, cooldown_sec=cooldown_sec)
+            now = time.time()
+            recent_times.append(now)
+            if len(recent_times) >= 2:
+                span = recent_times[-1] - recent_times[0]
+                proc_fps = round((len(recent_times) - 1) / span, 1) if span > 0 else 0.0
+            else:
+                proc_fps = round(1000.0 / max(1.0, inf_ms), 1)
+
+            await websocket.send_json({
+                "type": "companion_update",
+                "frame_id": frame_seq,
+                "frame_width": w,
+                "frame_height": h,
+                "inference_ms": round(inf_ms, 1),
+                "processing_fps": proc_fps,
+                "detections": tracked,
+                "ocr_text": ocr_text or sess.last_ocr_text,
+                **narration,
+            })
+    except WebSocketDisconnect:
+        pass
+    finally:
+        closed = True
+        recv_task.cancel()
+
+
+# ==============================================================================
+# 3. Personal Object Memory (Find My Things)
+# ==============================================================================
+
+class MemorySaveBody(BaseModel):
+    object: str = Field(..., min_length=1, max_length=120)
+    position: str = "Center"
+    scene: str = Field(..., min_length=1, max_length=500)
+    user_label: str = ""
+    snapshot_b64: Optional[str] = None
+    confidence: float = 0.0
+    timestamp: Optional[str] = None
+
+
+@app.post("/api/memory/save")
+async def api_memory_save(body: MemorySaveBody) -> dict:
+    return await asyncio.to_thread(
+        save_memory,
+        body.object,
+        body.position,
+        body.scene,
+        body.user_label,
+        body.snapshot_b64,
+        body.confidence,
+        body.timestamp,
+    )
+
+
+@app.get("/api/memory/search")
+async def api_memory_search(q: str = Query(..., min_length=1)) -> dict:
+    return await asyncio.to_thread(search_memories, q)
+
+
+@app.get("/api/memory/recent")
+async def api_memory_recent(limit: int = Query(30, ge=1, le=200)) -> dict:
+    items = await asyncio.to_thread(get_recent_memories, limit)
+    return {"items": items}
+
+
+@app.delete("/api/memory/{mem_id}")
+async def api_memory_delete(mem_id: str) -> dict:
+    ok = await asyncio.to_thread(delete_memory, mem_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return {"deleted": True, "id": mem_id}
+
+
+@app.delete("/api/memory")
+async def api_memory_clear() -> dict:
+    removed = await asyncio.to_thread(clear_memories)
+    return {"cleared": True, "count": removed}
+
+
+# ==============================================================================
+# 4. Smart Haptic Awareness
+# ==============================================================================
+
+@app.post("/api/awareness/analyze")
+async def api_awareness_analyze(
+    file: UploadFile = File(...),
+    sensitivity: str = Form("medium"),
+    conf: float = Form(0.32),
+    imgsz: int = Form(480),
+) -> dict:
+    raw = await file.read()
+    try:
+        bgr = _decode_jpeg_bytes(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    h, w = bgr.shape[:2]
+    try:
+        raw_dets, inf_ms = await asyncio.to_thread(detector.detect_frame, bgr, conf, 0.45, imgsz, 0.15)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    tracker = _get_rest_tracker("awareness")
+    tracked = tracker.update(raw_dets, w, h, conf_thresh=conf)
+    awareness = analyze_awareness(tracked, w, h, sensitivity=sensitivity)
+    return {
+        "frame_width": w,
+        "frame_height": h,
+        "inference_ms": round(inf_ms, 1),
+        "detections": tracked,
+        **awareness,
+    }
+
+
+# ==============================================================================
+# 5. Indian Smart Travel Companion
+# ==============================================================================
+
+@app.post("/api/ocr/read")
+async def api_ocr_read(
+    file: UploadFile = File(...),
+    enhance: bool = Form(True),
+) -> dict:
+    raw = await file.read()
+    try:
+        bgr = _decode_jpeg_bytes(raw, max_dim=1280)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await asyncio.to_thread(ocr_engine.read, bgr, enhance)
+
+
+@app.post("/api/travel/read-sign")
+async def api_travel_read_sign(
+    file: UploadFile = File(...),
+    mode: str = Form("signboard"),
+    translate: bool = Form(False),
+) -> dict:
+    raw = await file.read()
+    try:
+        bgr = _decode_jpeg_bytes(raw, max_dim=1280)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await asyncio.to_thread(analyze_travel_sign, bgr, mode, translate)
+
+
+@app.post("/api/travel/read-currency")
+async def api_travel_read_currency(file: UploadFile = File(...)) -> dict:
+    raw = await file.read()
+    try:
+        bgr = _decode_jpeg_bytes(raw, max_dim=1280)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await asyncio.to_thread(analyze_indian_currency, bgr)
+
+
+# ==============================================================================
+# 6. Ask My Helper (Explicit Consent Required)
+# ==============================================================================
+
+class TrustedContactBody(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    phone: str = ""
+    email: str = ""
+    channel: str = "whatsapp"
+
+
+class HelperRequestBody(BaseModel):
+    contact_id: Optional[str] = None
+    contact_name: str = Field(..., min_length=1, max_length=100)
+    message: str = Field(..., min_length=1, max_length=1000)
+    location_text: str = ""
+    has_snapshot: bool = False
+    confirmed: bool = False
+
+
+@app.get("/api/helper/contacts")
+async def api_helper_contacts() -> dict:
+    return {"contacts": await asyncio.to_thread(list_contacts)}
+
+
+@app.post("/api/helper/contacts")
+async def api_helper_add_contact(body: TrustedContactBody) -> dict:
+    return await asyncio.to_thread(add_contact, body.name, body.phone, body.email, body.channel)
+
+
+@app.delete("/api/helper/contacts/{contact_id}")
+async def api_helper_delete_contact(contact_id: str) -> dict:
+    ok = await asyncio.to_thread(delete_contact, contact_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Contact not found")
+    return {"deleted": True}
+
+
+@app.get("/api/helper/requests")
+async def api_helper_requests() -> dict:
+    return {"requests": await asyncio.to_thread(list_helper_requests)}
+
+
+@app.post("/api/helper/request")
+async def api_helper_request(body: HelperRequestBody) -> dict:
+    if not body.confirmed:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit user confirmation (confirmed=true) is required before sharing an assistance request.",
+        )
+    req = await asyncio.to_thread(
+        create_helper_request,
+        body.contact_name,
+        body.message,
+        body.contact_id,
+        body.location_text,
+        body.has_snapshot,
+        "ready_to_share",
+    )
+    return {"request": req}
+
+
+# ==============================================================================
+# 7. Campus Indoor Guide (Experimental ArUco + QR + BFS)
+# ==============================================================================
+
+class CampusLocationBody(BaseModel):
+    id: Optional[str] = None
+    marker_id: int = Field(..., ge=0, le=49)
+    name: str = Field(..., min_length=1, max_length=100)
+    description: str = ""
+    qr_code: str = ""
+    neighbors: List[Dict[str, str]] = Field(default_factory=list)
+
+
+@app.get("/api/campus/locations")
+async def api_campus_locations() -> dict:
+    return {"locations": await asyncio.to_thread(list_campus_locations)}
+
+
+@app.post("/api/campus/locations")
+async def api_campus_upsert_location(body: CampusLocationBody) -> dict:
+    loc = await asyncio.to_thread(
+        upsert_campus_location,
+        body.marker_id,
+        body.name,
+        body.description,
+        body.qr_code,
+        body.neighbors,
+        body.id,
+    )
+    return {"location": loc}
+
+
+@app.delete("/api/campus/locations/{loc_id}")
+async def api_campus_delete_location(loc_id: str) -> dict:
+    ok = await asyncio.to_thread(delete_campus_location, loc_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Campus location not found")
+    return {"deleted": True}
+
+
+@app.post("/api/campus/identify-marker")
+async def api_campus_identify_marker(
+    file: UploadFile = File(...),
+    destination_id: Optional[str] = Form(None),
+) -> dict:
+    raw = await file.read()
+    try:
+        bgr = _decode_jpeg_bytes(raw, max_dim=1280)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await asyncio.to_thread(identify_campus_marker, bgr, destination_id)
+
+
+@app.get("/api/campus/marker-image/{marker_id}")
+async def api_campus_marker_image(marker_id: int) -> Response:
+    if marker_id < 0 or marker_id > 49:
+        raise HTTPException(status_code=400, detail="marker_id must be between 0 and 49")
+    png_bytes = await asyncio.to_thread(generate_aruco_png, marker_id)
+    return Response(content=png_bytes, media_type="image/png")
+
+
+# ==============================================================================
+# 8. My Visual Moments
+# ==============================================================================
+
+class VisualMomentBody(BaseModel):
+    title: str = Field(..., min_length=1, max_length=140)
+    summary: str = Field(..., min_length=1, max_length=1000)
+    tags: List[str] = Field(default_factory=list)
+    snapshot_b64: Optional[str] = None
+
+
+@app.get("/api/moments")
+async def api_list_moments() -> dict:
+    return {"moments": await asyncio.to_thread(list_moments)}
+
+
+@app.post("/api/moments")
+async def api_save_moment(body: VisualMomentBody) -> dict:
+    return await asyncio.to_thread(save_moment, body.title, body.summary, body.tags, body.snapshot_b64)
+
+
+@app.delete("/api/moments/{moment_id}")
+async def api_delete_moment(moment_id: str) -> dict:
+    ok = await asyncio.to_thread(delete_moment, moment_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Visual moment not found")
+    return {"deleted": True}

@@ -1,0 +1,48 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --nv-bg: #101820;
+  --nv-surface: #18232D;
+  --nv-accent: #F29A4A;
+  --nv-secondary: #A5B4FC;
+  --nv-text: #F4F5F6;
+  --nv-muted: #AAB6BF;
+}
+
+html,
+body {
+  background-color: #101820;
+  color: #F4F5F6;
+  min-height: 100dvh;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  touch-action: manipulation;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-text-fill-color: #F4F5F6;
+  -webkit-box-shadow: 0 0 0 1000px #101820 inset;
+  transition: background-color 5000s ease-in-out 0s;
+}
