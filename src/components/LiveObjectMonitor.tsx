@@ -40,11 +40,13 @@ import { apiFetch, getWsUrl } from '../lib/api';
 import {
   attachCameraBackgroundRelease,
   captureVideoJpegBlob,
+  getOffscreenCanvas,
   hasTorchSupport,
   openCameraStream,
   setTorchEnabled,
   stopCameraStream,
 } from '../lib/camera';
+import { capitalize, pluralize } from '../lib/context';
 import { speak, stopSpeech, unlockSpeech } from '../lib/speech';
 
 type CameraUiState =
@@ -63,17 +65,6 @@ const IMPORTANT_CLASSES = new Set([
 
 function formatClock(date = new Date()): string {
   return date.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
-}
-
-function capitalize(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
-
-function pluralizeClass(cls: string, count: number): string {
-  if (count === 1) return cls;
-  if (cls === 'person') return 'people';
-  if (/(s|ch|sh|x)$/.test(cls)) return `${cls}es`;
-  return `${cls}s`;
 }
 
 function computeVideoRenderRect(
@@ -100,7 +91,7 @@ export default function LiveObjectMonitor({
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
-  const captureCanvasRef = useRef<HTMLCanvasElement>(document.createElement('canvas'));
+  const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const timerRef = useRef<number | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -301,6 +292,9 @@ export default function LiveObjectMonitor({
     [cameraOn, categoryFilter, showBoxes, showLabels, showTrackIds, showTrails]
   );
 
+  const detectionsRef = useRef<LiveTrackedObject[]>(detections);
+  detectionsRef.current = detections;
+
   useEffect(() => {
     drawOverlay(detections);
   }, [detections, drawOverlay]);
@@ -309,11 +303,11 @@ export default function LiveObjectMonitor({
     const canvas = overlayCanvasRef.current;
     if (!canvas) return;
     const ro = new ResizeObserver(() => {
-      drawOverlay(detections);
+      drawOverlay(detectionsRef.current);
     });
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [detections, drawOverlay]);
+  }, [drawOverlay]);
 
   const processTrackedUpdate = useCallback(
     (items: LiveTrackedObject[], nextCounts: Record<string, number>) => {
@@ -390,7 +384,7 @@ export default function LiveObjectMonitor({
           const oldCount = prevCounts[cls] ?? 0;
           if (count !== oldCount && count >= 2) {
             const numWord = count === 2 ? 'Two' : String(count);
-            candidateText = `${numWord} ${pluralizeClass(cls, count)} are visible.`;
+            candidateText = `${numWord} ${pluralize(cls)} are visible.`;
             candidateKey = `count:${cls}:${count}`;
             break;
           }
@@ -464,6 +458,7 @@ export default function LiveObjectMonitor({
   }, [appendActivity, closeSocket]);
 
   useEffect(() => {
+    const videoEl = videoRef.current;
     const detach = attachCameraBackgroundRelease(stopMonitoring);
     return () => {
       detach();
@@ -471,7 +466,8 @@ export default function LiveObjectMonitor({
       if (timerRef.current !== null) window.clearInterval(timerRef.current);
       if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
       wsRef.current?.close();
-      stopCameraStream(streamRef.current, videoRef.current);
+      stopCameraStream(streamRef.current, videoEl);
+      streamRef.current = null;
       stopSpeech();
     };
   }, [stopMonitoring]);
@@ -563,7 +559,7 @@ export default function LiveObjectMonitor({
       inFlightRef.current = true;
       setUiState('Processing Frame');
       const maxCap = Math.min(720, Math.max(imgSize, 480));
-      void captureVideoJpegBlob(video, captureCanvasRef.current, maxCap, 0.7).then((blob) => {
+      void captureVideoJpegBlob(video, getOffscreenCanvas(captureCanvasRef), maxCap, 0.7).then((blob) => {
         if (!blob || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
           inFlightRef.current = false;
           return;

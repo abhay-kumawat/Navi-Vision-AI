@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter, deque
+from contextlib import asynccontextmanager
 import json
+import os
 import time
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import cv2
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
@@ -52,16 +54,27 @@ from backend.vision_services import (
     ocr_engine,
 )
 
-app = FastAPI(title="NaviVision AI 2.0 API", version="2.0.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await asyncio.to_thread(init_db)
+    await asyncio.to_thread(detector.ensure_loaded)
+    yield
+
+
+app = FastAPI(title="NaviVision AI 2.0 API", version="2.0.0", lifespan=lifespan)
+
+_raw_cors = os.getenv("NAVIVISION_CORS_ORIGINS", "*").strip()
+_cors_origins = [o.strip() for o in _raw_cors.split(",") if o.strip()] if _raw_cors != "*" else ["*"]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB per uploaded/streamed frame
 _rest_trackers: Dict[str, ByteTracker] = {}
 _MAX_REST_SESSIONS = 32
 
@@ -74,9 +87,19 @@ def _get_rest_tracker(session_id: str) -> ByteTracker:
     return _rest_trackers[session_id]
 
 
+def _clamp_detect_params(conf: float, iou: float, imgsz: int) -> Tuple[float, float, int]:
+    return (
+        max(0.1, min(0.95, conf)),
+        max(0.1, min(0.95, iou)),
+        max(320, min(960, (imgsz // 32) * 32)),
+    )
+
+
 def _decode_jpeg_bytes(raw: bytes, max_dim: int = 960) -> np.ndarray:
     if not raw:
         raise ValueError("Empty image payload")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise ValueError("Image payload exceeds 10 MB limit")
     arr = np.frombuffer(raw, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None:
@@ -88,10 +111,23 @@ def _decode_jpeg_bytes(raw: bytes, max_dim: int = 960) -> np.ndarray:
     return img
 
 
-@app.on_event("startup")
-async def warmup_services() -> None:
-    await asyncio.to_thread(init_db)
-    await asyncio.to_thread(detector.ensure_loaded)
+async def _read_and_decode_upload(file: UploadFile, max_dim: int = 960) -> np.ndarray:
+    raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded image exceeds 10 MB limit")
+    try:
+        return _decode_jpeg_bytes(raw, max_dim=max_dim)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _compute_fps(recent_times: deque[float], inf_ms: float) -> float:
+    now = time.time()
+    recent_times.append(now)
+    if len(recent_times) >= 2:
+        span = recent_times[-1] - recent_times[0]
+        return round((len(recent_times) - 1) / span, 1) if span > 0 else 0.0
+    return round(1000.0 / max(1.0, inf_ms), 1)
 
 
 # ==============================================================================
@@ -112,15 +148,8 @@ async def detect_image(
     track: bool = Form(False),
     session_id: Optional[str] = Form(None),
 ) -> dict:
-    raw = await file.read()
-    try:
-        bgr = _decode_jpeg_bytes(raw)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    imgsz = max(320, min(960, (imgsz // 32) * 32))
-    conf = max(0.1, min(0.95, conf))
-    iou = max(0.1, min(0.95, iou))
+    bgr = await _read_and_decode_upload(file)
+    conf, iou, imgsz = _clamp_detect_params(conf, iou, imgsz)
 
     try:
         raw_dets, inf_ms = await asyncio.to_thread(
@@ -251,19 +280,13 @@ async def ws_live_detection(websocket: WebSocket) -> None:
                 continue
 
             tracked = tracker.update(raw_dets, w, h, conf_thresh=conf_thresh)
-            now = time.time()
-            recent_times.append(now)
-            if len(recent_times) >= 2:
-                span = recent_times[-1] - recent_times[0]
-                proc_fps = round((len(recent_times) - 1) / span, 1) if span > 0 else 0.0
-            else:
-                proc_fps = round(1000.0 / max(1.0, inf_ms), 1)
+            proc_fps = _compute_fps(recent_times, inf_ms)
 
             counts = dict(Counter(d["class_name"] for d in tracked))
             await websocket.send_json({
                 "type": "detections",
                 "frame_id": frame_seq,
-                "timestamp": round(now, 3),
+                "timestamp": round(time.time(), 3),
                 "frame_width": w,
                 "frame_height": h,
                 "inference_ms": round(inf_ms, 1),
@@ -299,11 +322,8 @@ async def companion_analyze(
     cooldown_sec: float = Form(4.0),
     check_text: bool = Form(False),
 ) -> dict:
-    raw = await file.read()
-    try:
-        bgr = _decode_jpeg_bytes(raw)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    bgr = await _read_and_decode_upload(file)
+    conf, _, _ = _clamp_detect_params(conf, 0.45, 480)
 
     h, w = bgr.shape[:2]
     try:
@@ -441,13 +461,7 @@ async def ws_live_companion(websocket: WebSocket) -> None:
                 ocr_text = ocr_res.get("text", "")
 
             narration = sess.evaluate(tracked, ocr_text=ocr_text, mode=mode, cooldown_sec=cooldown_sec)
-            now = time.time()
-            recent_times.append(now)
-            if len(recent_times) >= 2:
-                span = recent_times[-1] - recent_times[0]
-                proc_fps = round((len(recent_times) - 1) / span, 1) if span > 0 else 0.0
-            else:
-                proc_fps = round(1000.0 / max(1.0, inf_ms), 1)
+            proc_fps = _compute_fps(recent_times, inf_ms)
 
             await websocket.send_json({
                 "type": "companion_update",
@@ -475,8 +489,8 @@ class MemorySaveBody(BaseModel):
     object: str = Field(..., min_length=1, max_length=120)
     position: str = "Center"
     scene: str = Field(..., min_length=1, max_length=500)
-    user_label: str = ""
-    snapshot_b64: Optional[str] = None
+    user_label: str = Field("", max_length=120)
+    snapshot_b64: Optional[str] = Field(None, max_length=2_000_000)
     confidence: float = 0.0
     timestamp: Optional[str] = None
 
@@ -531,11 +545,8 @@ async def api_awareness_analyze(
     conf: float = Form(0.32),
     imgsz: int = Form(480),
 ) -> dict:
-    raw = await file.read()
-    try:
-        bgr = _decode_jpeg_bytes(raw)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    bgr = await _read_and_decode_upload(file)
+    conf, _, imgsz = _clamp_detect_params(conf, 0.45, imgsz)
 
     h, w = bgr.shape[:2]
     try:
@@ -564,11 +575,7 @@ async def api_ocr_read(
     file: UploadFile = File(...),
     enhance: bool = Form(True),
 ) -> dict:
-    raw = await file.read()
-    try:
-        bgr = _decode_jpeg_bytes(raw, max_dim=1280)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    bgr = await _read_and_decode_upload(file, max_dim=1280)
     return await asyncio.to_thread(ocr_engine.read, bgr, enhance)
 
 
@@ -578,21 +585,13 @@ async def api_travel_read_sign(
     mode: str = Form("signboard"),
     translate: bool = Form(False),
 ) -> dict:
-    raw = await file.read()
-    try:
-        bgr = _decode_jpeg_bytes(raw, max_dim=1280)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    bgr = await _read_and_decode_upload(file, max_dim=1280)
     return await asyncio.to_thread(analyze_travel_sign, bgr, mode, translate)
 
 
 @app.post("/api/travel/read-currency")
 async def api_travel_read_currency(file: UploadFile = File(...)) -> dict:
-    raw = await file.read()
-    try:
-        bgr = _decode_jpeg_bytes(raw, max_dim=1280)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    bgr = await _read_and_decode_upload(file, max_dim=1280)
     return await asyncio.to_thread(analyze_indian_currency, bgr)
 
 
@@ -703,11 +702,7 @@ async def api_campus_identify_marker(
     file: UploadFile = File(...),
     destination_id: Optional[str] = Form(None),
 ) -> dict:
-    raw = await file.read()
-    try:
-        bgr = _decode_jpeg_bytes(raw, max_dim=1280)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    bgr = await _read_and_decode_upload(file, max_dim=1280)
     return await asyncio.to_thread(identify_campus_marker, bgr, destination_id)
 
 
@@ -727,7 +722,7 @@ class VisualMomentBody(BaseModel):
     title: str = Field(..., min_length=1, max_length=140)
     summary: str = Field(..., min_length=1, max_length=1000)
     tags: List[str] = Field(default_factory=list)
-    snapshot_b64: Optional[str] = None
+    snapshot_b64: Optional[str] = Field(None, max_length=2_000_000)
 
 
 @app.get("/api/moments")

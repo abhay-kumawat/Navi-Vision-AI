@@ -20,10 +20,6 @@ export function setSpeechRate(rate: number) {
 
 const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
 
-export function isSpeaking() {
-  return Boolean(synth?.speaking);
-}
-
 /** Prime Web Speech on iOS Safari / Android Chrome during a user tap. */
 export function unlockSpeech() {
   if (!synth || synth.speaking) return;
@@ -56,10 +52,6 @@ export function speak(text: string, onEnd?: () => void) {
   utterance.onerror = () => notify(false);
   notify(true);
   synth.speak(utterance);
-}
-
-export function getLastSpoken(): string | null {
-  return 'speechSynthesis' in window ? null : null;
 }
 
 interface BrowserSpeechRecognition {

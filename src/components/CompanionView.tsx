@@ -26,6 +26,7 @@ import {
   attachCameraBackgroundRelease,
   captureVideoDataUrl,
   captureVideoJpegBlob,
+  getOffscreenCanvas,
   hasTorchSupport,
   openCameraStream,
   setTorchEnabled,
@@ -42,6 +43,7 @@ interface CompanionWsMsg {
   ocr_text?: string;
   processing_fps?: number;
   inference_ms?: number;
+  question?: string;
   answer?: string;
   message?: string;
 }
@@ -58,7 +60,7 @@ export default function CompanionView({
   memoryEnabled?: boolean;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const captureCanvasRef = useRef<HTMLCanvasElement>(document.createElement('canvas'));
+  const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -120,10 +122,18 @@ export default function CompanionView({
   }, []);
 
   useEffect(() => {
+    const videoEl = videoRef.current;
     const detach = attachCameraBackgroundRelease(stopAll);
     return () => {
       detach();
-      stopAll();
+      cameraOnRef.current = false;
+      if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+      wsRef.current?.close();
+      stopCameraStream(streamRef.current, videoEl);
+      streamRef.current = null;
+      stopListenRef.current?.();
+      stopSpeech();
     };
   }, [stopAll]);
 
@@ -186,7 +196,7 @@ export default function CompanionView({
         } else if (msg.type === 'answer' && msg.answer) {
           setLastAnnouncement(msg.answer);
           if (voiceRef.current) speak(msg.answer);
-          setQaHistory((prev) => [{ q: question || 'Voice question', a: msg.answer! }, ...prev.slice(0, 9)]);
+          setQaHistory((prev) => [{ q: msg.question || 'Voice question', a: msg.answer! }, ...prev.slice(0, 9)]);
         }
       } catch {
         // ignore
@@ -208,7 +218,7 @@ export default function CompanionView({
         }, delay);
       }
     };
-  }, [checkSignboard, companionMode, cooldownSec, question]);
+  }, [checkSignboard, companionMode, cooldownSec]);
 
   useEffect(() => {
     if (!cameraOn || paused) {
@@ -225,7 +235,7 @@ export default function CompanionView({
       const video = videoRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN || !video || inFlightRef.current) return;
       inFlightRef.current = true;
-      void captureVideoJpegBlob(video, captureCanvasRef.current, 640, 0.72).then((blob) => {
+      void captureVideoJpegBlob(video, getOffscreenCanvas(captureCanvasRef), 640, 0.72).then((blob) => {
         if (!blob || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
           inFlightRef.current = false;
           return;
@@ -378,7 +388,7 @@ export default function CompanionView({
     }
     const snap =
       videoRef.current && cameraOn
-        ? captureVideoDataUrl(videoRef.current, captureCanvasRef.current, 480, 0.7)
+        ? captureVideoDataUrl(videoRef.current, getOffscreenCanvas(captureCanvasRef), 480, 0.7)
         : null;
     try {
       const res = await apiFetch('/api/memory/save', {

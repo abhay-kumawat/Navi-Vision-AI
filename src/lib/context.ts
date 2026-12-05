@@ -18,18 +18,11 @@ export function relativePosition(bbox: [number, number, number, number], frameW:
   return horizontal;
 }
 
-/** A thing large in the frame is likely close to the camera. */
-export function isClose(bbox: [number, number, number, number], frameW: number, frameH: number): boolean {
+function isClose(bbox: [number, number, number, number], frameW: number, frameH: number): boolean {
   return (bbox[2] * bbox[3]) / (frameW * frameH) > 0.25;
 }
 
 const CONTAINERS = new Set(['dining table', 'desk', 'table', 'bed', 'sofa', 'couch', 'counter']);
-
-function cleanedClasses(objects: DetectedObject[]): string[] {
-  const counts = new Map<string, number>();
-  for (const o of objects) counts.set(o.class, (counts.get(o.class) ?? 0) + 1);
-  return [...counts.keys()];
-}
 
 /**
  * Context-aware description: instead of listing every object,
@@ -94,13 +87,14 @@ export function summarize(objects: DetectedObject[]): string {
   return phrases.slice(0, -1).join(', ') + ' and ' + phrases[phrases.length - 1];
 }
 
-function pluralize(word: string): string {
+export function pluralize(word: string): string {
+  if (word === 'person') return 'people';
   if (/(s|ch|sh|x)$/.test(word)) return word + 'es';
-  if (/y$/.test(word)) return word.slice(0, -1) + 'ies';
+  if (/y$/.test(word) && !/[aeiou]y$/.test(word)) return word.slice(0, -1) + 'ies';
   return word + 's';
 }
 
-function capitalize(s: string): string {
+export function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 

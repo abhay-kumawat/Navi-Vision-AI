@@ -24,7 +24,7 @@ function normalizeWsBase(base: string): string {
   return clean;
 }
 
-export function getApiBaseUrl(): string {
+function getApiBaseUrl(): string {
   return normalizeHttpBase(rawApiBase);
 }
 

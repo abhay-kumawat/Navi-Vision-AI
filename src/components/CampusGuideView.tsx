@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Camera,
-  CameraOff,
   Compass,
   FlaskConical,
   Loader2,
@@ -15,7 +14,7 @@ import {
 } from 'lucide-react';
 import type { CampusLocation } from '../types';
 import { apiFetch, apiUrl } from '../lib/api';
-import { attachCameraBackgroundRelease, captureVideoJpegBlob, openCameraStream, stopCameraStream } from '../lib/camera';
+import { useCameraStream } from '../hooks/useCameraStream';
 import { speak, unlockSpeech } from '../lib/speech';
 
 interface RouteStep {
@@ -37,16 +36,20 @@ interface IdentifyResult {
 }
 
 export default function CampusGuideView() {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(document.createElement('canvas'));
-  const streamRef = useRef<MediaStream | null>(null);
-
   const [locations, setLocations] = useState<CampusLocation[]>([]);
   const [destinationId, setDestinationId] = useState<string>('');
-  const [cameraOn, setCameraOn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<IdentifyResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const {
+    videoRef,
+    cameraOn,
+    cameraError,
+    startCamera: startCamStream,
+    stopCamera: stopCam,
+    captureBlob,
+  } = useCameraStream({ onBeforeStart: unlockSpeech });
 
   // Admin configurator
   const [showAdmin, setShowAdmin] = useState(false);
@@ -63,48 +66,25 @@ export default function CampusGuideView() {
       const data = (await res.json()) as { locations: CampusLocation[] };
       const list = data.locations ?? [];
       setLocations(list);
-      if (!destinationId && list.length > 0) {
+      if (list.length > 0) {
         const lab = list.find((l) => l.name.toLowerCase().includes('computer'));
-        setDestinationId(lab?.id ?? list[0].id);
+        setDestinationId((prev) => prev || lab?.id || list[0].id);
       }
     } catch {
       // ignore if offline
     }
-  }, [destinationId]);
+  }, []);
 
   useEffect(() => {
     void loadLocations();
-    const detach = attachCameraBackgroundRelease(() => {
-      stopCameraStream(streamRef.current, videoRef.current);
-      streamRef.current = null;
-      setCameraOn(false);
-    });
-    return () => {
-      detach();
-      stopCameraStream(streamRef.current, videoRef.current);
-    };
   }, [loadLocations]);
 
   const startCam = async () => {
-    unlockSpeech();
     setErrorMsg(null);
-    try {
-      stopCameraStream(streamRef.current, videoRef.current);
-      const stream = await openCameraStream('environment', () => {
-        stopCameraStream(streamRef.current, videoRef.current);
-        streamRef.current = null;
-        setCameraOn(false);
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
-      setCameraOn(true);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Camera error');
-    }
+    await startCamStream();
   };
+
+  const displayError = errorMsg || cameraError;
 
   const scanBlob = async (blob: Blob) => {
     unlockSpeech();
@@ -127,8 +107,8 @@ export default function CampusGuideView() {
   };
 
   const handleScanFrame = async () => {
-    if (!videoRef.current || !cameraOn) return;
-    const blob = await captureVideoJpegBlob(videoRef.current, canvasRef.current, 960, 0.85);
+    if (!cameraOn) return;
+    const blob = await captureBlob(960, 0.85);
     if (blob) await scanBlob(blob);
   };
 
@@ -229,7 +209,7 @@ export default function CampusGuideView() {
                 <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6">
                   <QrCode className="w-10 h-10 text-orange-400 mb-3" />
                   <p className="text-xs sm:text-sm text-slate-300 max-w-md">
-                    {errorMsg || 'Point the camera at a Campus ArUco marker or QR waypoint, or upload a marker image.'}
+                    {displayError || 'Point the camera at a Campus ArUco marker or QR waypoint, or upload a marker image.'}
                   </p>
                   <div className="mt-4 flex flex-wrap justify-center gap-2">
                     <button
@@ -261,11 +241,7 @@ export default function CampusGuideView() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    stopCameraStream(streamRef.current, videoRef.current);
-                    streamRef.current = null;
-                    setCameraOn(false);
-                  }}
+                  onClick={stopCam}
                   className="px-4 py-2.5 rounded-xl bg-[#161c28] border border-white/10 text-sm inline-flex items-center gap-1.5"
                 >
                   <Square className="w-4 h-4" /> Stop

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   Banknote,
   Bus,
@@ -15,21 +15,26 @@ import {
   Volume2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { attachCameraBackgroundRelease, captureVideoJpegBlob, openCameraStream, stopCameraStream } from '../lib/camera';
+import { useCameraStream } from '../hooks/useCameraStream';
 import { speak, unlockSpeech } from '../lib/speech';
 
 type TravelTab = 'bus' | 'signboard' | 'railway' | 'currency' | 'product';
 
 export default function TravelView() {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(document.createElement('canvas'));
-  const streamRef = useRef<MediaStream | null>(null);
+  const {
+    videoRef,
+    cameraOn,
+    cameraError,
+    startCamera: startCamStream,
+    stopCamera: stopCam,
+    captureBlob,
+  } = useCameraStream({ onBeforeStart: unlockSpeech });
 
   const [tab, setTab] = useState<TravelTab>('bus');
-  const [cameraOn, setCameraOn] = useState(false);
   const [translate, setTranslate] = useState(true);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const displayError = errorMsg || cameraError;
 
   const [spokenResult, setSpokenResult] = useState('');
   const [extractedText, setExtractedText] = useState('');
@@ -41,39 +46,9 @@ export default function TravelView() {
     confidence_level: string;
   } | null>(null);
 
-  useEffect(() => {
-    const detach = attachCameraBackgroundRelease(() => {
-      stopCameraStream(streamRef.current, videoRef.current);
-      streamRef.current = null;
-      setCameraOn(false);
-    });
-    return () => {
-      detach();
-      stopCameraStream(streamRef.current, videoRef.current);
-    };
-  }, []);
-
   const startCam = async () => {
-    unlockSpeech();
     setErrorMsg(null);
-    try {
-      stopCameraStream(streamRef.current, videoRef.current);
-      const stream = await openCameraStream('environment', stopCam);
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
-      setCameraOn(true);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Camera failed');
-    }
-  };
-
-  const stopCam = () => {
-    stopCameraStream(streamRef.current, videoRef.current);
-    streamRef.current = null;
-    setCameraOn(false);
+    await startCamStream();
   };
 
   const analyzeBlob = async (blob: Blob) => {
@@ -132,8 +107,8 @@ export default function TravelView() {
   };
 
   const handleCapture = async () => {
-    if (!videoRef.current || !cameraOn) return;
-    const blob = await captureVideoJpegBlob(videoRef.current, canvasRef.current, 1024, 0.85);
+    if (!cameraOn) return;
+    const blob = await captureBlob(1024, 0.85);
     if (blob) await analyzeBlob(blob);
   };
 
@@ -207,7 +182,7 @@ export default function TravelView() {
               <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-6">
                 <CameraOff className="w-10 h-10 text-orange-400 mb-3" />
                 <p className="text-sm text-slate-300 max-w-md">
-                  {errorMsg || 'Start camera or upload an image to read Indian buses, station boards, currency notes, or product labels.'}
+                  {displayError || 'Start camera or upload an image to read Indian buses, station boards, currency notes, or product labels.'}
                 </p>
                 <div className="mt-4 flex flex-wrap justify-center gap-2">
                   <button

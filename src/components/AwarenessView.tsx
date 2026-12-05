@@ -10,7 +10,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { attachCameraBackgroundRelease, captureVideoJpegBlob, openCameraStream, stopCameraStream } from '../lib/camera';
+import { useCameraStream } from '../hooks/useCameraStream';
 import { describeHapticPattern, isVibrationSupported, stopHaptic, triggerHaptic, type HapticPatternName } from '../lib/haptics';
 import { speak, stopSpeech, unlockSpeech } from '../lib/speech';
 
@@ -36,14 +36,10 @@ interface AwarenessResult {
 }
 
 export default function AwarenessView() {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(document.createElement('canvas'));
-  const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<number | null>(null);
   const inFlightRef = useRef(false);
   const lastAlertAtRef = useRef(0);
 
-  const [cameraOn, setCameraOn] = useState(false);
   const [sensitivity, setSensitivity] = useState<'low' | 'medium' | 'high'>('medium');
   const [cooldownSec, setCooldownSec] = useState(3);
   const [voiceAlerts, setVoiceAlerts] = useState(true);
@@ -55,33 +51,35 @@ export default function AwarenessView() {
 
   const vibSupported = isVibrationSupported();
 
-  const stopAll = useCallback(() => {
+  const cleanupMonitoring = useCallback(() => {
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
     inFlightRef.current = false;
-    stopCameraStream(streamRef.current, videoRef.current);
-    streamRef.current = null;
     stopHaptic();
     stopSpeech();
-    setCameraOn(false);
   }, []);
 
-  useEffect(() => {
-    const detach = attachCameraBackgroundRelease(stopAll);
-    return () => {
-      detach();
-      stopAll();
-    };
-  }, [stopAll]);
+  const {
+    videoRef,
+    cameraOn,
+    cameraError,
+    startCamera: startCamStream,
+    stopCamera: stopAll,
+    captureBlob,
+  } = useCameraStream({
+    onBeforeStart: unlockSpeech,
+    onStop: cleanupMonitoring,
+  });
+
+  const displayError = errorMsg || cameraError;
 
   const analyzeOnce = useCallback(async () => {
-    const video = videoRef.current;
-    if (!video || inFlightRef.current) return;
+    if (inFlightRef.current) return;
     inFlightRef.current = true;
     try {
-      const blob = await captureVideoJpegBlob(video, canvasRef.current, 640, 0.72);
+      const blob = await captureBlob(640, 0.72);
       if (!blob) return;
       const form = new FormData();
       form.append('file', blob, 'awareness.jpg');
@@ -116,7 +114,7 @@ export default function AwarenessView() {
     } finally {
       inFlightRef.current = false;
     }
-  }, [cooldownSec, hapticAlerts, quietMode, sensitivity, voiceAlerts]);
+  }, [captureBlob, cooldownSec, hapticAlerts, quietMode, sensitivity, voiceAlerts]);
 
   useEffect(() => {
     if (!cameraOn) return;
@@ -132,20 +130,8 @@ export default function AwarenessView() {
   }, [analyzeOnce, cameraOn]);
 
   const startCamera = async () => {
-    unlockSpeech();
     setErrorMsg(null);
-    try {
-      stopCameraStream(streamRef.current, videoRef.current);
-      const stream = await openCameraStream('environment', stopAll);
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
-      setCameraOn(true);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Camera error');
-    }
+    await startCamStream();
   };
 
   return (
@@ -213,7 +199,7 @@ export default function AwarenessView() {
               <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-6 bg-[#0b0e14]/90">
                 <CameraOff className="w-10 h-10 text-orange-400 mb-3" />
                 <p className="text-sm text-slate-300 max-w-md">
-                  {errorMsg || 'Start Smart Awareness to monitor Left, Center, and Right zones with audio and vibration cues.'}
+                  {displayError || 'Start Smart Awareness to monitor Left, Center, and Right zones with audio and vibration cues.'}
                 </p>
                 <button
                   type="button"

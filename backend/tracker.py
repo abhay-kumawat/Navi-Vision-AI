@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -160,10 +160,8 @@ class ByteTracker:
         iou = compute_iou_matrix(track_boxes, det_boxes)
 
         # Enforce same-class matching
-        for ti, t in enumerate(tracks):
-            for di in range(len(det_boxes)):
-                if t.class_id != int(det_classes[di]):
-                    iou[ti, di] = 0.0
+        track_classes = np.array([t.class_id for t in tracks], dtype=np.int32)
+        iou = np.where(track_classes[:, None] == det_classes[None, :], iou, 0.0)
 
         cost = 1.0 - iou
         row_ind, col_ind = linear_sum_assignment(cost)

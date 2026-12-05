@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { BarChart3, Loader2, Timer, Layers, Target, X } from 'lucide-react';
 import type { SessionRecord } from '../types';
 import { supabase } from '../lib/supabase';
-import { useAuth } from './Auth';
+import { useAuth } from '../lib/auth';
 
 interface Stats {
   total: number;
@@ -32,6 +32,11 @@ export default function Analytics({ onClose }: { onClose: () => void }) {
       } catch {
         setRows([]);
       }
+      setLoading(false);
+      return;
+    }
+    if (!supabase) {
+      setError('Cloud analytics storage is not configured.');
       setLoading(false);
       return;
     }

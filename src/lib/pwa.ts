@@ -13,7 +13,7 @@ export function registerServiceWorker(): void {
   });
 }
 
-export function isIosSafari(): boolean {
+function isIosSafari(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent;
   const isIos = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -21,7 +21,7 @@ export function isIosSafari(): boolean {
   return isIos && isSafari;
 }
 
-export function isStandalonePwa(): boolean {
+function isStandalonePwa(): boolean {
   if (typeof window === 'undefined') return false;
   return (
     window.matchMedia('(display-mode: standalone)').matches ||

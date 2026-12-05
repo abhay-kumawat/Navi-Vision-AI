@@ -27,7 +27,7 @@ export function modelsReady(): boolean {
   return detector !== null && captioner !== null && ocrWorker !== null;
 }
 
-export async function detectObjects(video: HTMLVideoElement): Promise<DetectedObject[]> {
+async function detectObjects(video: HTMLVideoElement): Promise<DetectedObject[]> {
   if (!detector) return [];
   const predictions = await detector.detect(video, 20, 0.35);
   return predictions.map((p) => ({
@@ -144,12 +144,6 @@ export async function classifyVisibleItems(
     return [];
   }
 }
-
-const IMAGENET_LABELS: Record<string, string[]> = {
-  laptop: ['notebook', 'laptop', 'computer', 'monitor'],
-  desktop_computer: ['computer', 'monitor', 'screen'],
-  monitor: ['screen', 'monitor'],
-};
 
 /** Approximate a scene description using MobileNet's whole-image classification. */
 export async function describeScene(video: HTMLVideoElement): Promise<string> {

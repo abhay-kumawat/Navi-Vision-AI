@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   BookmarkPlus,
@@ -16,13 +16,7 @@ import {
 } from 'lucide-react';
 import type { ObjectMemoryItem } from '../types';
 import { apiFetch } from '../lib/api';
-import {
-  attachCameraBackgroundRelease,
-  captureVideoDataUrl,
-  captureVideoJpegBlob,
-  openCameraStream,
-  stopCameraStream,
-} from '../lib/camera';
+import { useCameraStream } from '../hooks/useCameraStream';
 import { isSpeechRecognitionSupported, listenOnce, speak, unlockSpeech } from '../lib/speech';
 
 export default function MemoryView({
@@ -36,17 +30,23 @@ export default function MemoryView({
   initialQuery?: string | null;
   onClearInitialQuery?: () => void;
 }) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(document.createElement('canvas'));
-  const streamRef = useRef<MediaStream | null>(null);
+  const {
+    videoRef,
+    cameraOn,
+    cameraError,
+    startCamera: startCamStream,
+    stopCamera: stopCam,
+    captureBlob,
+    captureDataUrl,
+  } = useCameraStream();
 
-  const [cameraOn, setCameraOn] = useState(false);
   const [memories, setMemories] = useState<ObjectMemoryItem[]>([]);
   const [query, setQuery] = useState('');
   const [answer, setAnswer] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const displayError = errorMsg || cameraError;
 
   const [detectedCandidates, setDetectedCandidates] = useState<
     Array<{ class_name: string; position: string; confidence: number }>
@@ -56,12 +56,6 @@ export default function MemoryView({
   const [sceneDesc, setSceneDesc] = useState('');
   const [userLabel, setUserLabel] = useState('');
   const [saveSnapshot, setSaveSnapshot] = useState(false);
-
-  const stopCam = useCallback(() => {
-    stopCameraStream(streamRef.current, videoRef.current);
-    streamRef.current = null;
-    setCameraOn(false);
-  }, []);
 
   const loadRecent = useCallback(async () => {
     try {
@@ -76,12 +70,7 @@ export default function MemoryView({
 
   useEffect(() => {
     void loadRecent();
-    const detach = attachCameraBackgroundRelease(stopCam);
-    return () => {
-      detach();
-      stopCam();
-    };
-  }, [loadRecent, stopCam]);
+  }, [loadRecent]);
 
   const runSearch = useCallback(async (qText: string) => {
     const clean = qText.trim();
@@ -117,18 +106,7 @@ export default function MemoryView({
 
   const startCamera = async () => {
     setErrorMsg(null);
-    try {
-      stopCameraStream(streamRef.current, videoRef.current);
-      const stream = await openCameraStream('environment', stopCam);
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
-      setCameraOn(true);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Camera error');
-    }
+    await startCamStream();
   };
 
   const scanBlobForObjects = async (blob: Blob) => {
@@ -162,8 +140,8 @@ export default function MemoryView({
   };
 
   const scanFrameForObjects = async () => {
-    if (!videoRef.current || !cameraOn) return;
-    const blob = await captureVideoJpegBlob(videoRef.current, canvasRef.current, 640, 0.78);
+    if (!cameraOn) return;
+    const blob = await captureBlob(640, 0.78);
     if (blob) await scanBlobForObjects(blob);
   };
 
@@ -182,8 +160,8 @@ export default function MemoryView({
     setErrorMsg(null);
 
     const snapshot =
-      saveSnapshot && cameraOn && videoRef.current
-        ? captureVideoDataUrl(videoRef.current, canvasRef.current, 480, 0.7)
+      saveSnapshot && cameraOn
+        ? captureDataUrl(480, 0.7)
         : null;
 
     const topMatch = detectedCandidates.find(
@@ -338,10 +316,10 @@ export default function MemoryView({
         )}
       </div>
 
-      {errorMsg && (
+      {displayError && (
         <div className="rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-xs text-rose-200 flex items-center gap-2">
           <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-          <span>{errorMsg}</span>
+          <span>{displayError}</span>
         </div>
       )}
 

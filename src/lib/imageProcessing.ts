@@ -5,7 +5,7 @@
 
 export type PixelMatrix = Uint8ClampedArray;
 
-export function toGrayscale(data: PixelMatrix): PixelMatrix {
+function toGrayscale(data: PixelMatrix): PixelMatrix {
   const out = new Uint8ClampedArray(data.length);
   for (let i = 0; i < data.length; i += 4) {
     const g = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
@@ -15,7 +15,7 @@ export function toGrayscale(data: PixelMatrix): PixelMatrix {
   return out;
 }
 
-export function gaussianBlur(data: PixelMatrix, w: number, h: number, radius = 2): PixelMatrix {
+function gaussianBlur(data: PixelMatrix, w: number, h: number, radius = 2): PixelMatrix {
   const kernel = gaussianKernel(radius);
   const k = kernel.length;
   const half = Math.floor(k / 2);
@@ -51,7 +51,6 @@ export function gaussianBlur(data: PixelMatrix, w: number, h: number, radius = 2
 
 function gaussianKernel(radius: number): number[] {
   const sigma = Math.max(0.5, radius / 2);
-  const size = radius * 2 + 1;
   const kernel: number[] = [];
   let total = 0;
   for (let i = -radius; i <= radius; i++) {
@@ -62,7 +61,7 @@ function gaussianKernel(radius: number): number[] {
   return kernel.map((v) => v / total);
 }
 
-export function medianFilter(data: PixelMatrix, w: number, h: number, size = 3): PixelMatrix {
+function medianFilter(data: PixelMatrix, w: number, h: number, size = 3): PixelMatrix {
   const half = Math.floor(size / 2);
   const out = new Uint8ClampedArray(data.length);
   const window: number[] = [];
@@ -87,7 +86,7 @@ export function medianFilter(data: PixelMatrix, w: number, h: number, size = 3):
 }
 
 /** Contrast Limited Adaptive Histogram Equalization on the luminance channel. */
-export function clahe(data: PixelMatrix, w: number, h: number, tiles = 8, clipLimit = 3): PixelMatrix {
+function clahe(data: PixelMatrix, w: number, h: number, tiles = 8, clipLimit = 3): PixelMatrix {
   const gray = toGrayscale(data);
   const out = new Uint8ClampedArray(data.length);
   const tw = Math.ceil(w / tiles);
@@ -161,7 +160,7 @@ export function clahe(data: PixelMatrix, w: number, h: number, tiles = 8, clipLi
 }
 
 /** Adaptive threshold using local mean (integral image). */
-export function adaptiveThreshold(data: PixelMatrix, w: number, h: number, blockSize = 15, c = 8): PixelMatrix {
+function adaptiveThreshold(data: PixelMatrix, w: number, h: number, blockSize = 15, c = 8): PixelMatrix {
   const gray = toGrayscale(data);
   const out = new Uint8ClampedArray(data.length);
 
@@ -195,7 +194,7 @@ export function adaptiveThreshold(data: PixelMatrix, w: number, h: number, block
 }
 
 /** Sobel-based Canny-style edge detection with hysteresis. */
-export function edgeDetect(data: PixelMatrix, w: number, h: number, lowRatio = 0.08, highRatio = 0.18): PixelMatrix {
+function edgeDetect(data: PixelMatrix, w: number, h: number, lowRatio = 0.08, highRatio = 0.18): PixelMatrix {
   const gray = toGrayscale(data);
   const mag = new Float32Array(w * h);
   const dir = new Uint8Array(w * h);

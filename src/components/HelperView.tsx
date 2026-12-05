@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   Camera,
@@ -13,17 +13,22 @@ import {
 } from 'lucide-react';
 import type { HelperRequestRecord, TrustedContact } from '../types';
 import { apiFetch } from '../lib/api';
-import { attachCameraBackgroundRelease, captureVideoDataUrl, openCameraStream, stopCameraStream } from '../lib/camera';
+import { useCameraStream } from '../hooks/useCameraStream';
 import { speak, unlockSpeech } from '../lib/speech';
 
 export default function HelperView() {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(document.createElement('canvas'));
-  const streamRef = useRef<MediaStream | null>(null);
-
   const [contacts, setContacts] = useState<TrustedContact[]>([]);
   const [requests, setRequests] = useState<HelperRequestRecord[]>([]);
   const [selectedContactId, setSelectedContactId] = useState<string>('');
+
+  const {
+    videoRef,
+    cameraOn,
+    cameraError,
+    startCamera: startCamStream,
+    stopCamera: stopCam,
+    captureDataUrl,
+  } = useCameraStream();
 
   // New contact form
   const [newName, setNewName] = useState('');
@@ -32,7 +37,6 @@ export default function HelperView() {
   const [newChannel, setNewChannel] = useState('whatsapp');
 
   // Evidence capture & consent
-  const [cameraOn, setCameraOn] = useState(false);
   const [snapshotUrl, setSnapshotUrl] = useState<string | null>(null);
   const [message, setMessage] = useState('I need help checking what is in front of me.');
   const [shareLocation, setShareLocation] = useState(false);
@@ -42,6 +46,8 @@ export default function HelperView() {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const displayError = errorMsg || cameraError;
+
   const loadData = useCallback(async () => {
     try {
       const [cRes, rRes] = await Promise.all([
@@ -50,9 +56,10 @@ export default function HelperView() {
       ]);
       if (cRes.ok) {
         const cData = (await cRes.json()) as { contacts: TrustedContact[] };
-        setContacts(cData.contacts ?? []);
-        if (!selectedContactId && cData.contacts.length > 0) {
-          setSelectedContactId(cData.contacts[0].id);
+        const list = cData.contacts ?? [];
+        setContacts(list);
+        if (list.length > 0) {
+          setSelectedContactId((prev) => prev || list[0].id);
         }
       }
       if (rRes.ok) {
@@ -62,19 +69,10 @@ export default function HelperView() {
     } catch {
       // ignore if backend offline
     }
-  }, [selectedContactId]);
+  }, []);
 
   useEffect(() => {
     void loadData();
-    const detach = attachCameraBackgroundRelease(() => {
-      stopCameraStream(streamRef.current, videoRef.current);
-      streamRef.current = null;
-      setCameraOn(false);
-    });
-    return () => {
-      detach();
-      stopCameraStream(streamRef.current, videoRef.current);
-    };
   }, [loadData]);
 
   const handleAddContact = async (e: React.FormEvent) => {
@@ -117,32 +115,15 @@ export default function HelperView() {
 
   const startCam = async () => {
     setErrorMsg(null);
-    try {
-      stopCameraStream(streamRef.current, videoRef.current);
-      const stream = await openCameraStream('environment', () => {
-        stopCameraStream(streamRef.current, videoRef.current);
-        streamRef.current = null;
-        setCameraOn(false);
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
-      setCameraOn(true);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Camera error');
-    }
+    await startCamStream();
   };
 
   const captureEvidence = () => {
-    if (!videoRef.current || !cameraOn) return;
-    const url = captureVideoDataUrl(videoRef.current, canvasRef.current, 640, 0.78);
+    if (!cameraOn) return;
+    const url = captureDataUrl(640, 0.78);
     if (url) {
       setSnapshotUrl(url);
-      stopCameraStream(streamRef.current, videoRef.current);
-      streamRef.current = null;
-      setCameraOn(false);
+      stopCam();
     }
   };
 
@@ -246,10 +227,10 @@ export default function HelperView() {
         </span>
       </div>
 
-      {errorMsg && (
+      {displayError && (
         <div className="rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-xs text-rose-200 flex items-center gap-2">
           <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-          <span>{errorMsg}</span>
+          <span>{displayError}</span>
         </div>
       )}
 
@@ -304,11 +285,7 @@ export default function HelperView() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    stopCameraStream(streamRef.current, videoRef.current);
-                    streamRef.current = null;
-                    setCameraOn(false);
-                  }}
+                  onClick={stopCam}
                   className="px-3 py-2 rounded-xl bg-[#161c28] border border-white/10 text-xs inline-flex items-center gap-1"
                 >
                   <Square className="w-3.5 h-3.5" /> Cancel

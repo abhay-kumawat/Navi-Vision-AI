@@ -363,8 +363,12 @@ def create_helper_request(
 
 
 def list_helper_requests(limit: int = 20, db_path: Path = DB_PATH) -> List[Dict[str, Any]]:
+    bounded_limit = max(1, min(200, limit))
     with get_conn(db_path) as conn:
-        rows = conn.execute("SELECT * FROM helper_requests ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        rows = conn.execute(
+            "SELECT * FROM helper_requests ORDER BY created_at DESC LIMIT ?",
+            (bounded_limit,),
+        ).fetchall()
     return [
         {**dict(r), "has_snapshot": bool(r["has_snapshot"])}
         for r in rows
@@ -440,8 +444,12 @@ def delete_campus_location(loc_id: str, db_path: Path = DB_PATH) -> bool:
 # ---- Visual Moments ----
 
 def list_moments(limit: int = 30, db_path: Path = DB_PATH) -> List[Dict[str, Any]]:
+    bounded_limit = max(1, min(200, limit))
     with get_conn(db_path) as conn:
-        rows = conn.execute("SELECT * FROM visual_moments ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        rows = conn.execute(
+            "SELECT * FROM visual_moments ORDER BY created_at DESC LIMIT ?",
+            (bounded_limit,),
+        ).fetchall()
     return [
         {
             "id": r["id"],

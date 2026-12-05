@@ -27,20 +27,19 @@ export default function ImageLab({ video, onClose }: { video: HTMLVideoElement |
     setImageSrc(img);
     setWidth(w);
     setHeight(h);
-    // Render the original by default
-    drawTo(img.data);
+    drawTo(img.data, w, h);
     setActiveAlgo('Original');
     setTimings([]);
     setPipelineMs(0);
   };
 
-  const drawTo = (data: Uint8ClampedArray) => {
+  const drawTo = (data: Uint8ClampedArray, targetW = width, targetH = height) => {
     const c = resultRef.current;
-    if (!c) return;
-    c.width = width;
-    c.height = height;
+    if (!c || targetW <= 0 || targetH <= 0) return;
+    c.width = targetW;
+    c.height = targetH;
     const ctx = c.getContext('2d')!;
-    ctx.putImageData(new ImageData(data, width, height), 0, 0);
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(data), targetW, targetH), 0, 0);
   };
 
   const runAlgorithm = (name: string) => {

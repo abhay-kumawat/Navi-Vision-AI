@@ -1,90 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { SignIn, SignInButton, UserButton, useUser } from '@clerk/react';
-import type { User as SupabaseUser } from '@supabase/supabase-js';
+import { SignIn, SignInButton, UserButton } from '@clerk/react';
 import { supabase } from '../lib/supabase';
+import { clerkEnabled, signInWithGoogle, signOut } from '../lib/auth';
 import type { AppUser } from '../types';
 import { AlertCircle, Eye, Loader2, LogOut, Mail, Sparkles, X } from 'lucide-react';
-
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
-export const clerkEnabled = Boolean(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY);
-
-function mapSupabaseUser(user: SupabaseUser | null): AppUser | null {
-  if (!user) return null;
-  return {
-    id: user.id,
-    name: (user.user_metadata?.full_name as string | undefined) ?? user.email ?? null,
-    email: user.email ?? null,
-    avatarUrl: (user.user_metadata?.avatar_url as string | undefined) ?? null,
-    provider: 'supabase',
-  };
-}
-
-function useClerkAuth() {
-  const { isLoaded, isSignedIn, user } = useUser();
-  const mapped: AppUser | null =
-    isLoaded && isSignedIn && user
-      ? {
-          id: user.id,
-          name: user.fullName ?? user.primaryEmailAddress?.emailAddress ?? null,
-          email: user.primaryEmailAddress?.emailAddress ?? null,
-          avatarUrl: user.imageUrl ?? null,
-          provider: 'clerk',
-        }
-      : null;
-  return { user: mapped, loading: !isLoaded };
-}
-
-function useSupabaseAuth() {
-  const [user, setUser] = useState<AppUser | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      setUser(mapSupabaseUser(data.session?.user ?? null));
-      setLoading(false);
-    });
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(mapSupabaseUser(session?.user ?? null));
-      setLoading(false);
-    });
-
-    return () => subscription.unsubscribe();
-  }, []);
-
-  return { user, loading };
-}
-
-export const useAuth = clerkEnabled ? useClerkAuth : useSupabaseAuth;
-
-export async function signInWithGoogle(): Promise<string | null> {
-  try {
-    const res = await fetch(`${supabaseUrl}/auth/v1/settings`, {
-      headers: { apikey: supabaseAnonKey },
-    });
-    if (res.ok) {
-      const settings = (await res.json()) as { external?: { google?: boolean } };
-      if (settings.external && settings.external.google === false) {
-        return 'Add VITE_CLERK_PUBLISHABLE_KEY to .env (from dashboard.clerk.com) to open Clerk Google Sign-In, or enable Google in Supabase Dashboard.';
-      }
-    }
-  } catch {
-    // Fall through to standard OAuth call if settings preflight fails
-  }
-
-  const { error } = await supabase.auth.signInWithOAuth({
-    provider: 'google',
-    options: { redirectTo: window.location.origin },
-  });
-  return error ? error.message : null;
-}
-
-export async function signOut() {
-  await supabase.auth.signOut();
-}
 
 export function SignInActionButton({ onFallbackOpen }: { onFallbackOpen: () => void }) {
   if (clerkEnabled) {
@@ -207,6 +126,10 @@ function SupabaseAuthModal({ onGuest, onClose }: { onGuest?: () => void; onClose
     setErrorMsg(null);
     if (!email.trim() || password.length < 6) {
       setErrorMsg('Please enter a valid email and a password of at least 6 characters.');
+      return;
+    }
+    if (!supabase) {
+      setErrorMsg('Supabase authentication is not configured.');
       return;
     }
     setBusy(true);

@@ -3,7 +3,7 @@ import {
   Camera, Volume2, VolumeX, Repeat, Search, ScanText,
   Eye, History, SlidersHorizontal, Loader2, Trash2, X, Square, Plus, Minus,
   BarChart3, Radio, Sparkles, Crosshair, FileText, ShieldAlert, Play, Pause,
-  Gauge, AlertTriangle, Box, AudioLines, FlaskConical, SwitchCamera, Cctv,
+  Gauge, Box, AudioLines, FlaskConical, SwitchCamera, Cctv,
   Home, Bookmark, Bus, Compass, HandHelping, Vibrate, Flashlight,
   Copy, Check, Upload, WifiOff, MoreHorizontal, Download,
 } from 'lucide-react';
@@ -12,6 +12,7 @@ import { apiFetch } from './lib/api';
 import {
   attachCameraBackgroundRelease,
   captureVideoJpegBlob,
+  getOffscreenCanvas,
   hasTorchSupport,
   openCameraStream,
   setTorchEnabled,
@@ -25,10 +26,11 @@ import {
   subscribeSpeaking,
   unlockSpeech,
 } from './lib/speech';
-import { describeScene as composeScene, summarize, cleanOcrText } from './lib/context';
-import { loadModels, detectObjectsSmart, classifyVisibleItems, readText, modelsReady, type ModelStatus } from './lib/vision';
+import { capitalize, describeScene as composeScene, summarize, cleanOcrText } from './lib/context';
+import { closeModels, loadModels, detectObjectsSmart, classifyVisibleItems, readText, modelsReady, type ModelStatus } from './lib/vision';
 import { supabase } from './lib/supabase';
-import { useAuth, AuthScreen, SignInActionButton, UserMenu } from './components/Auth';
+import { useAuth } from './lib/auth';
+import { AuthScreen, SignInActionButton, UserMenu } from './components/Auth';
 import HomeDashboard from './components/HomeDashboard';
 
 const ImageLab = lazy(() => import('./components/ImageLab'));
@@ -140,7 +142,7 @@ export default function App() {
 function AppShell({ user, onOpenAuth }: { user: AppUser | null; onOpenAuth: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const ocrCanvasRef = useRef<HTMLCanvasElement>(document.createElement('canvas'));
+  const ocrCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const loopRef = useRef<number | null>(null);
   const lastSpokenRef = useRef<string>('');
@@ -227,7 +229,7 @@ function AppShell({ user, onOpenAuth }: { user: AppUser | null; onOpenAuth: () =
     setLastResponse(text);
     lastSpokenRef.current = text;
     if (speakingEnabledRef.current) speak(text);
-    if (user?.provider === 'supabase') {
+    if (user?.provider === 'supabase' && supabase) {
       supabase.from('assistant_sessions').insert({ kind, content: text, objects: objs, latency_ms: latencyMs ?? null }).then(() => {});
     } else {
       const localRecord: SessionRecord = {
@@ -262,6 +264,7 @@ function AppShell({ user, onOpenAuth }: { user: AppUser | null; onOpenAuth: () =
       }
       return;
     }
+    if (!supabase) return;
     supabase
       .from('assistant_sessions')
       .select('*')
@@ -304,11 +307,14 @@ function AppShell({ user, onOpenAuth }: { user: AppUser | null; onOpenAuth: () =
   }, []);
 
   useEffect(() => {
+    const videoEl = videoRef.current;
     const detach = attachCameraBackgroundRelease(stopCamera);
     return () => {
       detach();
-      stopCamera();
+      stopCameraStream(streamRef.current, videoEl);
+      streamRef.current = null;
       stopSpeech();
+      void closeModels();
     };
   }, [stopCamera]);
 
@@ -560,7 +566,8 @@ function AppShell({ user, onOpenAuth }: { user: AppUser | null; onOpenAuth: () =
     if (!video) return;
     announce('Reading text, please hold still.', 'text', null);
 
-    const blob = await captureVideoJpegBlob(video, ocrCanvasRef.current, 1280, 0.85);
+    const canvas = getOffscreenCanvas(ocrCanvasRef);
+    const blob = await captureVideoJpegBlob(video, canvas, 1280, 0.85);
     if (blob) {
       const backendOk = await readOcrFromBlob(blob);
       if (backendOk) return;
@@ -572,7 +579,7 @@ function AppShell({ user, onOpenAuth }: { user: AppUser | null; onOpenAuth: () =
     }
     const t0 = performance.now();
     try {
-      const raw = await readText(video, ocrCanvasRef.current);
+      const raw = await readText(video, canvas);
       const cleaned = cleanOcrText(raw);
       const ocrMs = Math.round(performance.now() - t0);
       setOcrText(cleaned);
@@ -680,7 +687,7 @@ function AppShell({ user, onOpenAuth }: { user: AppUser | null; onOpenAuth: () =
   };
 
   const clearHistory = async () => {
-    if (user?.provider === 'supabase') {
+    if (user?.provider === 'supabase' && supabase) {
       await supabase.from('assistant_sessions').delete().neq('id', '00000000-0000-0000-0000-000000000000');
     } else if (user?.provider === 'clerk') {
       localStorage.removeItem(`navivision_history_${user.id}`);
@@ -1522,8 +1529,4 @@ function SettingToggle({
       <span className="text-[11px] font-mono uppercase text-[#F29A4A]">{enabled ? 'ON' : 'OFF'}</span>
     </button>
   );
-}
-
-function capitalize(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1);
 }

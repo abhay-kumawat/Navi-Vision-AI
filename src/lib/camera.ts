@@ -113,6 +113,13 @@ export function attachCameraBackgroundRelease(onRelease: () => void): () => void
   };
 }
 
+export function getOffscreenCanvas(ref: { current: HTMLCanvasElement | null }): HTMLCanvasElement {
+  if (!ref.current) {
+    ref.current = document.createElement('canvas');
+  }
+  return ref.current;
+}
+
 export function captureVideoJpegBlob(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
