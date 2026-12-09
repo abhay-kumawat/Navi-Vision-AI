@@ -11,9 +11,43 @@ body {
   background-color: #101820;
   color: #F4F5F6;
   min-height: 100dvh;
-  overflow-x: hidden;
+  max-width: 100%;
+  overflow-x: clip;
   overscroll-behavior-y: contain;
   -webkit-tap-highlight-color: transparent;
+}
+
+#root {
+  min-width: 0;
+  max-width: 100%;
+}
+
+img,
+video,
+canvas {
+  max-width: 100%;
+}
+
+.cl-rootBox,
+.cl-cardBox {
+  max-width: 100% !important;
+}
+
+@media (max-width: 767px) {
+  /* Prevent iOS Safari zoom-on-focus and wide select controls breaking 320px grids */
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  select,
+  textarea {
+    font-size: 16px;
+    max-width: 100%;
+    min-width: 0;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  video {
+    max-height: 68dvh;
+  }
 }
 
 button,
