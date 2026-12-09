@@ -1,57 +1,153 @@
 let currentRate = 1;
 const listeners = new Set<(speaking: boolean) => void>();
 
+const synth = typeof window !== 'undefined' && 'speechSynthesis' in window ? window.speechSynthesis : null;
+let cachedVoices: SpeechSynthesisVoice[] = [];
+let activeUtterance: SpeechSynthesisUtterance | null = null;
+let speakTimer: number | null = null;
+let speechUnlocked = false;
+
+function refreshVoices() {
+  if (!synth) return;
+  try {
+    const list = synth.getVoices();
+    if (list.length > 0) cachedVoices = list;
+  } catch {
+    // ignore browser voice enumeration errors
+  }
+}
+
+if (synth) {
+  refreshVoices();
+  if (typeof synth.addEventListener === 'function') {
+    synth.addEventListener('voiceschanged', refreshVoices);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointerdown', unlockSpeech, { once: true, passive: true });
+  }
+}
+
+function pickEnglishVoice(): SpeechSynthesisVoice | null {
+  if (cachedVoices.length === 0) refreshVoices();
+  return (
+    cachedVoices.find((v) => v.lang.toLowerCase() === 'en-in') ??
+    cachedVoices.find((v) => v.lang.toLowerCase() === 'en-us') ??
+    cachedVoices.find((v) => v.lang.toLowerCase().startsWith('en') && v.localService) ??
+    cachedVoices.find((v) => v.lang.toLowerCase().startsWith('en')) ??
+    cachedVoices.find((v) => v.default) ??
+    null
+  );
+}
+
 function notify(speaking: boolean) {
   for (const cb of listeners) cb(speaking);
 }
 
 export function subscribeSpeaking(cb: (speaking: boolean) => void): () => void {
   listeners.add(cb);
-  return () => { listeners.delete(cb); };
+  return () => {
+    listeners.delete(cb);
+  };
 }
 
 export function setSpeechRate(rate: number) {
   currentRate = rate;
-  if (synth?.speaking) {
+  if (synth && (synth.speaking || synth.pending)) {
     synth.cancel();
     notify(false);
   }
 }
 
-const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
-
-/** Prime Web Speech on iOS Safari / Android Chrome during a user tap. */
+/**
+ * Synchronously prime Web Speech on mobile Chrome / iOS Safari inside a user gesture.
+ * Uses a minimal non-empty utterance once per session without calling cancel().
+ */
 export function unlockSpeech() {
-  if (!synth || synth.speaking) return;
+  if (!synth || speechUnlocked || synth.speaking || synth.pending) return;
+  speechUnlocked = true;
   try {
-    const warm = new SpeechSynthesisUtterance('');
-    warm.volume = 0;
+    refreshVoices();
+    if (synth.paused) synth.resume();
+    const warm = new SpeechSynthesisUtterance(' ');
+    warm.volume = 0.01;
+    warm.rate = 2;
+    warm.lang = pickEnglishVoice()?.lang || 'en-US';
+    activeUtterance = warm;
+    warm.onend = () => {
+      if (activeUtterance === warm) activeUtterance = null;
+    };
+    warm.onerror = () => {
+      if (activeUtterance === warm) activeUtterance = null;
+    };
     synth.speak(warm);
   } catch {
-    // Ignore browsers that reject empty utterances
+    // Ignore browsers that block silent warm-up
   }
 }
 
 export function stopSpeech() {
-  synth?.cancel();
+  if (speakTimer !== null) {
+    window.clearTimeout(speakTimer);
+    speakTimer = null;
+  }
+  activeUtterance = null;
+  if (synth && (synth.speaking || synth.pending)) {
+    synth.cancel();
+  }
   notify(false);
 }
 
 export function speak(text: string, onEnd?: () => void) {
-  if (!text.trim() || !synth) return;
-  synth.cancel();
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.rate = currentRate;
-  utterance.pitch = 1;
-  utterance.volume = 1;
-  utterance.onstart = () => notify(true);
-  utterance.onend = () => {
-    notify(false);
-    onEnd?.();
+  const clean = text.trim();
+  if (!clean || !synth) return;
+
+  if (speakTimer !== null) {
+    window.clearTimeout(speakTimer);
+    speakTimer = null;
+  }
+
+  const startUtterance = () => {
+    try {
+      refreshVoices();
+      if (synth.paused) synth.resume();
+      const utterance = new SpeechSynthesisUtterance(clean);
+      const voice = pickEnglishVoice();
+      if (voice) utterance.voice = voice;
+      utterance.lang = voice?.lang || 'en-US';
+      utterance.rate = currentRate;
+      utterance.pitch = 1;
+      utterance.volume = 1;
+
+      activeUtterance = utterance;
+      utterance.onstart = () => notify(true);
+      utterance.onend = () => {
+        if (activeUtterance === utterance) activeUtterance = null;
+        notify(false);
+        onEnd?.();
+      };
+      utterance.onerror = () => {
+        if (activeUtterance === utterance) activeUtterance = null;
+        notify(false);
+      };
+
+      notify(true);
+      synth.speak(utterance);
+    } catch {
+      activeUtterance = null;
+      notify(false);
+    }
   };
-  utterance.onerror = () => notify(false);
-  notify(true);
-  synth.speak(utterance);
+
+  // Android Chrome drops utterances if speak() runs immediately after cancel()
+  if (synth.speaking || synth.pending) {
+    synth.cancel();
+    speakTimer = window.setTimeout(() => {
+      speakTimer = null;
+      startUtterance();
+    }, 60);
+  } else {
+    startUtterance();
+  }
 }
 
 interface BrowserSpeechRecognition {
