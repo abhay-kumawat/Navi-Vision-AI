@@ -47,6 +47,10 @@ def _encode_jpg(img: np.ndarray) -> bytes:
 
 
 def test_model_status_and_real_detection(client):
+    root_res = client.get("/")
+    assert root_res.status_code == 200
+    assert root_res.json()["service"] == "NaviVision AI 2.0 API"
+
     res = client.get("/api/models/status")
     assert res.status_code == 200
     body = res.json()

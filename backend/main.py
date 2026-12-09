@@ -134,6 +134,23 @@ def _compute_fps(recent_times: deque[float], inf_ms: float) -> float:
 # 1. Existing Live Object Monitor & Core Detection Endpoints
 # ==============================================================================
 
+@app.get("/")
+async def root_status() -> dict:
+    status_info = await asyncio.to_thread(detector.get_status)
+    return {
+        "service": "NaviVision AI 2.0 API",
+        "status": status_info["status"],
+        "model": status_info["model"],
+        "tracker": status_info["tracker"],
+        "endpoints": {
+            "model_status": "/api/models/status",
+            "docs": "/docs",
+            "ws_live_detection": "/ws/live-detection",
+            "ws_live_companion": "/ws/live-companion",
+        },
+    }
+
+
 @app.get("/api/models/status")
 async def models_status() -> dict:
     return await asyncio.to_thread(detector.get_status)
