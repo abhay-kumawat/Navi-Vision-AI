@@ -154,8 +154,12 @@ export default function LiveObjectMonitor({
   const seenSessionIdsRef = useRef<Set<number>>(new Set());
 
   const appendActivity = useCallback((text: string, kind: LiveActivityEvent['kind']) => {
+    const id =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setActivityLog((prev) => [
-      { id: crypto.randomUUID(), time: formatClock(), text, kind },
+      { id, time: formatClock(), text, kind },
       ...prev.slice(0, 49),
     ]);
   }, []);
@@ -810,9 +814,9 @@ export default function LiveObjectMonitor({
         />
       </div>
 
-      <div className="grid lg:grid-cols-[1fr_360px] gap-4 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-4 items-start">
         {/* Left: Edge-to-edge Mobile / Landscape Camera Preview */}
-        <section className="space-y-3">
+        <section className="space-y-3 min-w-0">
           <div className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#101820] aspect-[3/4] sm:aspect-video landscape:aspect-video min-h-[300px] shadow-2xl">
             <video
               ref={videoRef}
@@ -1091,7 +1095,7 @@ export default function LiveObjectMonitor({
         </section>
 
         {/* Desktop Side Panel + Activity Timeline */}
-        <aside className="space-y-4">
+        <aside className="space-y-4 min-w-0">
           <div className="hidden lg:block">
             <LiveDetectedObjectsPanel
               items={filteredDetections}

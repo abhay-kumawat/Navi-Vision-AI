@@ -168,8 +168,8 @@ export default function TravelView() {
         ))}
       </div>
 
-      <div className="grid lg:grid-cols-[1fr_380px] gap-4 items-start">
-        <section className="space-y-3">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] gap-4 items-start">
+        <section className="space-y-3 min-w-0">
           <div className="relative rounded-2xl overflow-hidden border border-white/10 bg-[#080b10] aspect-[4/3] sm:aspect-video min-h-[260px]">
             <video
               ref={videoRef}
@@ -229,7 +229,7 @@ export default function TravelView() {
           </div>
         </section>
 
-        <aside className="rounded-2xl border border-white/10 bg-[#111622] p-5 space-y-4">
+        <aside className="rounded-2xl border border-white/10 bg-[#111622] p-5 space-y-4 min-w-0">
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-bold uppercase tracking-[0.16em] text-orange-400">
               Extracted Output

@@ -323,8 +323,8 @@ export default function MemoryView({
         </div>
       )}
 
-      <div className="grid lg:grid-cols-[400px_1fr] gap-4 items-start">
-        <form onSubmit={handleSaveObservation} className="rounded-2xl border border-white/[0.08] bg-[#18232D] p-4 space-y-3">
+      <div className="grid grid-cols-1 lg:grid-cols-[400px_minmax(0,1fr)] gap-4 items-start">
+        <form onSubmit={handleSaveObservation} className="rounded-2xl border border-white/[0.08] bg-[#18232D] p-4 space-y-3 min-w-0">
           <h4 className="text-xs font-bold uppercase tracking-[0.16em] text-[#F29A4A]">
             Save Approved Observation
           </h4>
@@ -459,7 +459,7 @@ export default function MemoryView({
           </button>
         </form>
 
-        <div className="rounded-2xl border border-white/[0.08] bg-[#18232D] p-4 space-y-3">
+        <div className="rounded-2xl border border-white/[0.08] bg-[#18232D] p-4 space-y-3 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <h4 className="text-xs font-bold uppercase tracking-[0.16em] text-[#F29A4A]">
               Last-Seen Observations ({memories.length})

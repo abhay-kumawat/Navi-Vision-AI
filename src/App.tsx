@@ -31,6 +31,7 @@ import { closeModels, loadModels, detectObjectsSmart, classifyVisibleItems, read
 import { supabase } from './lib/supabase';
 import { useAuth } from './lib/auth';
 import { AuthScreen, UserMenu } from './components/Auth';
+import ErrorBoundary from './components/ErrorBoundary';
 import HomeDashboard from './components/HomeDashboard';
 
 const ImageLab = lazy(() => import('./components/ImageLab'));
@@ -228,8 +229,12 @@ function AppShell({ user }: { user: AppUser }) {
     if (user?.provider === 'supabase' && supabase) {
       supabase.from('assistant_sessions').insert({ kind, content: text, objects: objs, latency_ms: latencyMs ?? null }).then(() => {});
     } else {
+      const id =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const localRecord: SessionRecord = {
-        id: crypto.randomUUID(),
+        id,
         kind,
         content: text,
         objects: objs,
@@ -254,7 +259,8 @@ function AppShell({ user }: { user: AppUser }) {
     if (user.provider === 'clerk' || user.provider === 'local') {
       try {
         const saved = localStorage.getItem(`navivision_history_${user.id}`);
-        setHistory(saved ? (JSON.parse(saved) as SessionRecord[]) : []);
+        const parsed = saved ? (JSON.parse(saved) as unknown) : [];
+        setHistory(Array.isArray(parsed) ? (parsed as SessionRecord[]) : []);
       } catch {
         setHistory([]);
       }
@@ -865,35 +871,37 @@ function AppShell({ user }: { user: AppUser }) {
               />
             )}
 
-            <Suspense fallback={<SectionFallback />}>
-              {section === 'companion' && (
-                <CompanionView
-                  externalQuestion={companionQuestion}
-                  onClearExternalQuestion={() => setCompanionQuestion(null)}
-                  onNavigate={navigateTo}
-                  memoryEnabled={memoryEnabled}
-                />
-              )}
+            <ErrorBoundary>
+              <Suspense fallback={<SectionFallback />}>
+                {section === 'companion' && (
+                  <CompanionView
+                    externalQuestion={companionQuestion}
+                    onClearExternalQuestion={() => setCompanionQuestion(null)}
+                    onNavigate={navigateTo}
+                    memoryEnabled={memoryEnabled}
+                  />
+                )}
 
-              {section === 'monitor' && (
-                <LiveObjectMonitor onCameraActivated={() => { if (cameraOn) stopCamera(); }} />
-              )}
+                {section === 'monitor' && (
+                  <LiveObjectMonitor onCameraActivated={() => { if (cameraOn) stopCamera(); }} />
+                )}
 
-              {section === 'memory' && (
-                <MemoryView
-                  memoryEnabled={memoryEnabled}
-                  onToggleMemoryEnabled={setMemoryEnabled}
-                  initialQuery={memoryQuery}
-                  onClearInitialQuery={() => setMemoryQuery(null)}
-                />
-              )}
+                {section === 'memory' && (
+                  <MemoryView
+                    memoryEnabled={memoryEnabled}
+                    onToggleMemoryEnabled={setMemoryEnabled}
+                    initialQuery={memoryQuery}
+                    onClearInitialQuery={() => setMemoryQuery(null)}
+                  />
+                )}
 
-              {section === 'travel' && <TravelView />}
-              {section === 'awareness' && <AwarenessView />}
-              {section === 'campus' && <CampusGuideView />}
-              {section === 'helper' && <HelperView />}
-              {section === 'moments' && <MomentsView />}
-            </Suspense>
+                {section === 'travel' && <TravelView />}
+                {section === 'awareness' && <AwarenessView />}
+                {section === 'campus' && <CampusGuideView />}
+                {section === 'helper' && <HelperView />}
+                {section === 'moments' && <MomentsView />}
+              </Suspense>
+            </ErrorBoundary>
 
             {section === 'lab' && (
               <div className="rounded-2xl border border-white/[0.08] bg-[#18232D] p-6 text-center space-y-3">
@@ -1016,8 +1024,8 @@ function AppShell({ user }: { user: AppUser }) {
                   ))}
                 </div>
 
-                <div className="grid lg:grid-cols-[1fr_360px] gap-4 items-start">
-                  <section className="space-y-3">
+                <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-4 items-start">
+                  <section className="space-y-3 min-w-0">
                     <div className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#101820] aspect-[3/4] sm:aspect-video landscape:aspect-video min-h-[280px] shadow-2xl">
                       <video
                         ref={videoRef}
@@ -1197,7 +1205,7 @@ function AppShell({ user }: { user: AppUser }) {
                     </div>
                   </section>
 
-                  <aside className="space-y-4">
+                  <aside className="space-y-4 min-w-0">
                     {/* Readable Mobile OCR Card */}
                     {ocrText && (
                       <div className="rounded-2xl border border-[#A5B4FC]/40 bg-[#18232D] p-4 space-y-3">

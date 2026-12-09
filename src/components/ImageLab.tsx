@@ -86,8 +86,8 @@ export default function ImageLab({ video, onClose }: { video: HTMLVideoElement |
           </button>
         </div>
 
-        <div className="grid lg:grid-cols-[1fr_280px] gap-6">
-          <div className="space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_280px] gap-6">
+          <div className="space-y-4 min-w-0">
             <div className="relative rounded-2xl overflow-hidden border border-slate-800 bg-slate-900 aspect-video flex items-center justify-center">
               {imageSrc ? (
                 <canvas ref={resultRef} className="w-full h-full object-contain" />
@@ -120,7 +120,7 @@ export default function ImageLab({ video, onClose }: { video: HTMLVideoElement |
             )}
           </div>
 
-          <aside className="space-y-4">
+          <aside className="space-y-4 min-w-0">
             <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">Algorithm</h3>
               <div className="grid grid-cols-2 gap-2">

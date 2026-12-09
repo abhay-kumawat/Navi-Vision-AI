@@ -4,6 +4,7 @@ import { ClerkProvider } from '@clerk/react';
 import App from './App.tsx';
 import './index.css';
 import { registerServiceWorker } from './lib/pwa';
+import ErrorBoundary from './components/ErrorBoundary';
 
 registerServiceWorker();
 
@@ -13,12 +14,14 @@ const root = createRoot(document.getElementById('root')!);
 
 root.render(
   <StrictMode>
-    {CLERK_PUBLISHABLE_KEY ? (
-      <ClerkProvider publishableKey={CLERK_PUBLISHABLE_KEY} afterSignOutUrl="/">
+    <ErrorBoundary>
+      {CLERK_PUBLISHABLE_KEY ? (
+        <ClerkProvider publishableKey={CLERK_PUBLISHABLE_KEY} afterSignOutUrl="/">
+          <App />
+        </ClerkProvider>
+      ) : (
         <App />
-      </ClerkProvider>
-    ) : (
-      <App />
-    )}
+      )}
+    </ErrorBoundary>
   </StrictMode>
 );

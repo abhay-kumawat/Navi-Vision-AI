@@ -28,7 +28,8 @@ export default function Analytics({ onClose }: { onClose: () => void }) {
     if (user.provider === 'clerk' || user.provider === 'local') {
       try {
         const saved = localStorage.getItem(`navivision_history_${user.id}`);
-        setRows(saved ? (JSON.parse(saved) as SessionRecord[]) : []);
+        const parsed = saved ? (JSON.parse(saved) as unknown) : [];
+        setRows(Array.isArray(parsed) ? (parsed as SessionRecord[]) : []);
       } catch {
         setRows([]);
       }

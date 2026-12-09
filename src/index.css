@@ -28,6 +28,10 @@ canvas {
   max-width: 100%;
 }
 
+.grid > * {
+  min-width: 0;
+}
+
 .cl-rootBox,
 .cl-cardBox {
   max-width: 100% !important;

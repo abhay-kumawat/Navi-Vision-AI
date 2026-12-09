@@ -442,8 +442,8 @@ export default function CompanionView({
         </div>
       </div>
 
-      <div className="grid lg:grid-cols-[1fr_360px] gap-4 items-start">
-        <section className="space-y-3">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-4 items-start">
+        <section className="space-y-3 min-w-0">
           <div className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#101820] aspect-[4/3] sm:aspect-video min-h-[260px]">
             <video
               ref={videoRef}
@@ -573,12 +573,12 @@ export default function CompanionView({
             )}
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-white/[0.07] text-xs">
-              <label className="space-y-1">
+              <label className="space-y-1 min-w-0">
                 <span className="text-[#AAB6BF] block">Mode</span>
                 <select
                   value={companionMode}
                   onChange={(e) => setCompanionMode(e.target.value as CompanionMode)}
-                  className="w-full px-2.5 py-2 rounded-lg bg-[#101820] border border-white/10 text-[#F4F5F6]"
+                  className="w-full min-w-0 px-2.5 py-2 rounded-lg bg-[#101820] border border-white/10 text-[#F4F5F6]"
                 >
                   <option value="continuous">Continuous</option>
                   <option value="important">Important Only</option>
@@ -587,12 +587,12 @@ export default function CompanionView({
                 </select>
               </label>
 
-              <label className="space-y-1">
+              <label className="space-y-1 min-w-0">
                 <span className="text-[#AAB6BF] block">Cooldown</span>
                 <select
                   value={cooldownSec}
                   onChange={(e) => setCooldownSec(Number(e.target.value))}
-                  className="w-full px-2.5 py-2 rounded-lg bg-[#101820] border border-white/10 text-[#F4F5F6]"
+                  className="w-full min-w-0 px-2.5 py-2 rounded-lg bg-[#101820] border border-white/10 text-[#F4F5F6]"
                 >
                   <option value={2}>2s</option>
                   <option value={4}>4s</option>
@@ -601,12 +601,12 @@ export default function CompanionView({
                 </select>
               </label>
 
-              <label className="space-y-1">
+              <label className="space-y-1 min-w-0">
                 <span className="text-[#AAB6BF] block">Rate</span>
                 <select
                   value={fpsTarget}
                   onChange={(e) => setFpsTarget(Number(e.target.value))}
-                  className="w-full px-2.5 py-2 rounded-lg bg-[#101820] border border-white/10 text-[#F4F5F6]"
+                  className="w-full min-w-0 px-2.5 py-2 rounded-lg bg-[#101820] border border-white/10 text-[#F4F5F6]"
                 >
                   <option value={2}>2 FPS (Battery)</option>
                   <option value={4}>4 FPS (Default)</option>
@@ -614,9 +614,9 @@ export default function CompanionView({
                 </select>
               </label>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <span className="text-[#AAB6BF] block">Voice &amp; OCR</span>
-                <div className="flex gap-1.5">
+                <div className="flex gap-1.5 min-w-0">
                   <button
                     type="button"
                     onClick={() => setVoiceEnabled((v) => !v)}
@@ -678,7 +678,7 @@ export default function CompanionView({
           </div>
         </section>
 
-        <aside className="space-y-4">
+        <aside className="space-y-4 min-w-0">
           <div className="rounded-2xl border border-white/[0.08] bg-[#18232D] p-5 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#F29A4A]">

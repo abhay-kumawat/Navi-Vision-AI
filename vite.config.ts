@@ -32,7 +32,6 @@ export default defineConfig(({ mode }) => ({
     rollupOptions: {
       output: {
         manualChunks: {
-          react: ['react', 'react-dom'],
           tfjs: ['@tensorflow/tfjs', '@tensorflow-models/coco-ssd', '@tensorflow-models/mobilenet'],
           ocr: ['tesseract.js'],
           auth: ['@clerk/react', '@supabase/supabase-js'],

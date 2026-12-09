@@ -177,8 +177,8 @@ export default function CampusGuideView() {
         </button>
       </div>
 
-      <div className="grid lg:grid-cols-[1fr_380px] gap-4 items-start">
-        <section className="space-y-3">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] gap-4 items-start">
+        <section className="space-y-3 min-w-0">
           <div className="rounded-2xl border border-white/10 bg-[#111622] p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center gap-3">
               <label className="flex-1 text-xs space-y-1">
@@ -307,7 +307,7 @@ export default function CampusGuideView() {
           )}
         </section>
 
-        <aside className="space-y-4">
+        <aside className="space-y-4 min-w-0">
           <div className="rounded-2xl border border-white/10 bg-[#111622] p-5 space-y-3">
             <div className="flex items-center justify-between">
               <h4 className="text-xs font-bold uppercase tracking-[0.16em] text-orange-400">

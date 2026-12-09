@@ -241,9 +241,9 @@ export default function HelperView() {
         </div>
       )}
 
-      <div className="grid lg:grid-cols-[1fr_380px] gap-4 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] gap-4 items-start">
         {/* Left: Evidence Capture & Share */}
-        <section className="rounded-2xl border border-white/10 bg-[#111622] p-4 space-y-4">
+        <section className="rounded-2xl border border-white/10 bg-[#111622] p-4 space-y-4 min-w-0">
           <h4 className="text-xs font-bold uppercase tracking-[0.16em] text-orange-400">
             1. Capture &amp; Preview Evidence
           </h4>
@@ -391,7 +391,7 @@ export default function HelperView() {
         </section>
 
         {/* Right: Trusted Contacts & History */}
-        <aside className="space-y-4">
+        <aside className="space-y-4 min-w-0">
           <form onSubmit={handleAddContact} className="rounded-2xl border border-white/10 bg-[#111622] p-4 space-y-3">
             <h4 className="text-xs font-bold uppercase tracking-[0.16em] text-orange-400">
               Trusted Contacts

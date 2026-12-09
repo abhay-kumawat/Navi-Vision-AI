@@ -1,4 +1,4 @@
-const CACHE_NAME = 'navivision-shell-v2';
+const CACHE_NAME = 'navivision-shell-v3';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -45,8 +45,10 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((c) => c.put('/index.html', copy)).catch(() => {});
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put('/index.html', copy)).catch(() => {});
+          }
           return res;
         })
         .catch(() => caches.match('/index.html'))
