@@ -8,8 +8,12 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import json
+import os
 from pathlib import Path
+import secrets
 import sqlite3
 import threading
 from typing import Any, Dict, Iterator, List, Optional
@@ -159,6 +163,19 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 tags_json TEXT NOT NULL DEFAULT '[]',
                 snapshot_b64 TEXT,
                 created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS app_users (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                email TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             );
             """
         )
@@ -491,3 +508,71 @@ def delete_moment(moment_id: str, db_path: Path = DB_PATH) -> bool:
     with get_conn(db_path) as conn:
         cur = conn.execute("DELETE FROM visual_moments WHERE id = ?", (moment_id,))
         return cur.rowcount > 0
+
+
+# ---- Local User Authentication ----
+
+def _hash_password(password: str, salt_hex: Optional[str] = None) -> str:
+    salt = bytes.fromhex(salt_hex) if salt_hex else os.urandom(16)
+    derived = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1)
+    return f"{salt.hex()}:{derived.hex()}"
+
+
+def _verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        salt_hex, expected_hex = stored_hash.split(":", 1)
+    except ValueError:
+        return False
+    candidate = _hash_password(password, salt_hex=salt_hex)
+    return hmac.compare_digest(candidate.split(":", 1)[1], expected_hex)
+
+
+def get_or_create_auth_secret(db_path: Path = DB_PATH) -> str:
+    env_secret = os.getenv("NAVIVISION_AUTH_SECRET", "").strip()
+    if env_secret:
+        return env_secret
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT value FROM app_settings WHERE key = 'auth_secret'").fetchone()
+        if row:
+            return str(row["value"])
+        new_secret = secrets.token_hex(32)
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('auth_secret', ?)",
+            (new_secret,),
+        )
+        return new_secret
+
+
+def create_user(name: str, email: str, password: str, db_path: Path = DB_PATH) -> Optional[Dict[str, Any]]:
+    clean_email = email.strip().lower()
+    clean_name = name.strip() or clean_email.split("@", 1)[0]
+    uid = f"usr_{uuid.uuid4().hex[:12]}"
+    ts = _utc_now_iso()
+    pw_hash = _hash_password(password)
+    with get_conn(db_path) as conn:
+        existing = conn.execute("SELECT id FROM app_users WHERE email = ?", (clean_email,)).fetchone()
+        if existing:
+            return None
+        conn.execute(
+            "INSERT INTO app_users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+            (uid, clean_name, clean_email, pw_hash, ts),
+        )
+    return {"id": uid, "name": clean_name, "email": clean_email, "created_at": ts}
+
+
+def authenticate_user(email: str, password: str, db_path: Path = DB_PATH) -> Optional[Dict[str, Any]]:
+    clean_email = email.strip().lower()
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT * FROM app_users WHERE email = ?", (clean_email,)).fetchone()
+    if not row or not _verify_password(password, row["password_hash"]):
+        return None
+    return {"id": row["id"], "name": row["name"], "email": row["email"], "created_at": row["created_at"]}
+
+
+def get_user_by_id(user_id: str, db_path: Path = DB_PATH) -> Optional[Dict[str, Any]]:
+    with get_conn(db_path) as conn:
+        row = conn.execute(
+            "SELECT id, name, email, created_at FROM app_users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+    return dict(row) if row else None

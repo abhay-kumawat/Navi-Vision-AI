@@ -243,3 +243,36 @@ def test_websocket_companion_and_question(client):
         ans = ws.receive_json()
         assert ans["type"] == "answer"
         assert "cat" in ans["answer"].lower()
+
+
+def test_local_auth_register_login_and_me(client):
+    reg = client.post(
+        "/api/auth/register",
+        json={"name": "Abhay", "email": "abhay@example.com", "password": "secret123"},
+    )
+    assert reg.status_code == 200
+    token = reg.json()["token"]
+    assert reg.json()["user"]["email"] == "abhay@example.com"
+
+    dup = client.post(
+        "/api/auth/register",
+        json={"name": "Abhay", "email": "abhay@example.com", "password": "secret123"},
+    )
+    assert dup.status_code == 409
+
+    bad_login = client.post(
+        "/api/auth/login",
+        json={"email": "abhay@example.com", "password": "wrongpass"},
+    )
+    assert bad_login.status_code == 401
+
+    login = client.post(
+        "/api/auth/login",
+        json={"email": "abhay@example.com", "password": "secret123"},
+    )
+    assert login.status_code == 200
+    assert login.json()["user"]["name"] == "Abhay"
+
+    me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert me.status_code == 200
+    assert me.json()["user"]["email"] == "abhay@example.com"

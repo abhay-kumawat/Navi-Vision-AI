@@ -3,7 +3,7 @@ export interface AppUser {
   name: string | null;
   email: string | null;
   avatarUrl: string | null;
-  provider: 'clerk' | 'supabase';
+  provider: 'clerk' | 'supabase' | 'local';
 }
 
 export interface DetectedObject {

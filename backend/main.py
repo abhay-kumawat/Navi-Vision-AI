@@ -8,15 +8,18 @@ Indian Smart Travel, Ask My Helper, Campus Indoor Guide, and Visual Moments.
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections import Counter, deque
 from contextlib import asynccontextmanager
+import hashlib
+import hmac
 import json
 import os
 import time
 from typing import Dict, List, Optional, Tuple
 
 import cv2
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 import numpy as np
@@ -24,13 +27,17 @@ from pydantic import BaseModel, Field
 
 from backend.database import (
     add_contact,
+    authenticate_user,
     clear_memories,
     create_helper_request,
+    create_user,
     delete_campus_location,
     delete_contact,
     delete_memory,
     delete_moment,
+    get_or_create_auth_secret,
     get_recent_memories,
+    get_user_by_id,
     init_db,
     list_campus_locations,
     list_contacts,
@@ -758,3 +765,79 @@ async def api_delete_moment(moment_id: str) -> dict:
     if not ok:
         raise HTTPException(status_code=404, detail="Visual moment not found")
     return {"deleted": True}
+
+
+# ==============================================================================
+# 9. Local Account Authentication (Fallback when Clerk/Supabase are unset)
+# ==============================================================================
+
+_TOKEN_TTL_SEC = 60 * 60 * 24 * 7  # 7 days
+
+
+def _sign_auth_token(user_id: str) -> str:
+    exp = int(time.time()) + _TOKEN_TTL_SEC
+    payload_bytes = f"{user_id}:{exp}".encode("utf-8")
+    payload_b64 = base64.urlsafe_b64encode(payload_bytes).decode("ascii").rstrip("=")
+    secret = get_or_create_auth_secret().encode("utf-8")
+    sig = hmac.new(secret, payload_b64.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{payload_b64}.{sig}"
+
+
+def _verify_auth_token(token: str) -> Optional[str]:
+    try:
+        payload_b64, sig = token.split(".", 1)
+        secret = get_or_create_auth_secret().encode("utf-8")
+        expected_sig = hmac.new(secret, payload_b64.encode("ascii"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected_sig):
+            return None
+        padded = payload_b64 + "=" * (-len(payload_b64) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        user_id, exp_str = decoded.rsplit(":", 1)
+        if int(exp_str) < int(time.time()):
+            return None
+        return user_id
+    except Exception:
+        return None
+
+
+class RegisterBody(BaseModel):
+    name: str = Field("", max_length=100)
+    email: str = Field(..., min_length=5, max_length=160)
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class LoginBody(BaseModel):
+    email: str = Field(..., min_length=5, max_length=160)
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+@app.post("/api/auth/register")
+async def api_auth_register(body: RegisterBody) -> dict:
+    user = await asyncio.to_thread(create_user, body.name, body.email, body.password)
+    if user is None:
+        raise HTTPException(status_code=409, detail="An account with this email already exists.")
+    token = await asyncio.to_thread(_sign_auth_token, user["id"])
+    return {"user": user, "token": token}
+
+
+@app.post("/api/auth/login")
+async def api_auth_login(body: LoginBody) -> dict:
+    user = await asyncio.to_thread(authenticate_user, body.email, body.password)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    token = await asyncio.to_thread(_sign_auth_token, user["id"])
+    return {"user": user, "token": token}
+
+
+@app.get("/api/auth/me")
+async def api_auth_me(authorization: Optional[str] = Header(None)) -> dict:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing bearer token.")
+    token = authorization.split(" ", 1)[1].strip()
+    user_id = await asyncio.to_thread(_verify_auth_token, token)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Invalid or expired session token.")
+    user = await asyncio.to_thread(get_user_by_id, user_id)
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found.")
+    return {"user": user}

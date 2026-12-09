@@ -238,7 +238,7 @@ function AppShell({ user }: { user: AppUser }) {
       };
       setHistory((prev) => {
         const next = [localRecord, ...prev].slice(0, 30);
-        if (user?.provider === 'clerk') {
+        if (user?.provider === 'clerk' || user?.provider === 'local') {
           localStorage.setItem(`navivision_history_${user.id}`, JSON.stringify(next));
         }
         return next;
@@ -251,7 +251,7 @@ function AppShell({ user }: { user: AppUser }) {
       setHistory([]);
       return;
     }
-    if (user.provider === 'clerk') {
+    if (user.provider === 'clerk' || user.provider === 'local') {
       try {
         const saved = localStorage.getItem(`navivision_history_${user.id}`);
         setHistory(saved ? (JSON.parse(saved) as SessionRecord[]) : []);
@@ -685,7 +685,7 @@ function AppShell({ user }: { user: AppUser }) {
   const clearHistory = async () => {
     if (user?.provider === 'supabase' && supabase) {
       await supabase.from('assistant_sessions').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-    } else if (user?.provider === 'clerk') {
+    } else if (user?.provider === 'clerk' || user?.provider === 'local') {
       localStorage.removeItem(`navivision_history_${user.id}`);
     }
     setHistory([]);

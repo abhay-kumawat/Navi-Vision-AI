@@ -1,9 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { SignIn, UserButton } from '@clerk/react';
 import { supabase } from '../lib/supabase';
-import { clerkEnabled, signInWithGoogle, signOut } from '../lib/auth';
+import { clerkEnabled, registerLocal, signInLocal, signInWithGoogle, signOut } from '../lib/auth';
 import type { AppUser } from '../types';
-import { AlertCircle, Eye, Lock, Loader2, LogOut, Mail } from 'lucide-react';
+import { AlertCircle, Eye, Loader2, LogOut, Mail } from 'lucide-react';
 
 export function AuthScreen() {
   if (clerkEnabled) {
@@ -40,30 +40,119 @@ export function AuthScreen() {
     );
   }
 
-  if (!supabase) {
-    return (
-      <div className="min-h-[100dvh] bg-[#101820] text-[#F4F5F6] flex items-center justify-center px-4 py-8">
-        <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#18232D] p-8 text-center shadow-2xl space-y-4">
-          <div className="w-12 h-12 mx-auto rounded-xl bg-[#F29A4A]/15 border border-[#F29A4A]/40 text-[#F29A4A] flex items-center justify-center">
-            <Lock className="w-6 h-6" />
-          </div>
-          <h1 className="text-xl font-bold">
-            NaviVision <span className="text-[#F29A4A]">AI</span> — Sign In Required
-          </h1>
-          <p className="text-xs sm:text-sm text-[#AAB6BF] leading-relaxed">
-            Access to NaviVision AI requires authentication, but no authentication provider is configured in this deployment yet.
-          </p>
-          <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-left text-xs text-amber-200 leading-relaxed">
-            Add <code className="font-mono text-amber-100">VITE_CLERK_PUBLISHABLE_KEY</code> (recommended) or{' '}
-            <code className="font-mono text-amber-100">VITE_SUPABASE_URL</code> &amp;{' '}
-            <code className="font-mono text-amber-100">VITE_SUPABASE_ANON_KEY</code> to your Vercel / <code className="font-mono">.env</code> settings and redeploy.
-          </div>
-        </div>
-      </div>
-    );
+  if (supabase) {
+    return <SupabaseAuthModal />;
   }
 
-  return <SupabaseAuthModal />;
+  return <LocalAuthModal />;
+}
+
+function LocalAuthModal() {
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    if (!email.trim() || password.length < 6) {
+      setErrorMsg('Please enter a valid email and a password of at least 6 characters.');
+      return;
+    }
+    setBusy(true);
+    const err =
+      mode === 'signin'
+        ? await signInLocal(email, password)
+        : await registerLocal(name, email, password);
+    if (err) setErrorMsg(err);
+    setBusy(false);
+  };
+
+  return (
+    <div className="min-h-[100dvh] bg-[#101820] text-[#F4F5F6] flex items-center justify-center px-4 py-8">
+      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#18232D] p-7 sm:p-8 text-center shadow-2xl">
+        <div className="w-12 h-12 mx-auto rounded-xl bg-[#F29A4A] text-[#101820] flex items-center justify-center mb-4 shadow-lg shadow-[#F29A4A]/20">
+          <Eye className="w-6 h-6 stroke-[2.2]" />
+        </div>
+        <h1 className="text-2xl font-bold">
+          NaviVision <span className="text-[#F29A4A]">AI</span>
+        </h1>
+        <p className="text-[#AAB6BF] mt-1.5 text-sm leading-relaxed">
+          Your World. Understood. {mode === 'signin' ? 'Sign in' : 'Create an account'} to access your visual companion.
+        </p>
+
+        {errorMsg && (
+          <div
+            role="alert"
+            className="mt-5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-left text-xs text-rose-200 flex items-start gap-2.5 leading-relaxed"
+          >
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="mt-6 space-y-3 text-left">
+          {mode === 'signup' && (
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Full name"
+              autoComplete="name"
+              className="w-full px-4 py-3 rounded-xl bg-[#101820] border border-white/10 focus:border-[#F29A4A] outline-none text-sm placeholder:text-slate-500"
+            />
+          )}
+          <input
+            type="email"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="Email address"
+            autoComplete="email"
+            className="w-full px-4 py-3 rounded-xl bg-[#101820] border border-white/10 focus:border-[#F29A4A] outline-none text-sm placeholder:text-slate-500"
+          />
+          <input
+            type="password"
+            required
+            minLength={6}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Password (min. 6 characters)"
+            autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+            className="w-full px-4 py-3 rounded-xl bg-[#101820] border border-white/10 focus:border-[#F29A4A] outline-none text-sm placeholder:text-slate-500"
+          />
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full py-3 rounded-xl bg-[#F29A4A] hover:bg-[#f5ad69] text-[#101820] font-semibold text-sm disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
+          >
+            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
+            {mode === 'signin' ? 'Sign In' : 'Create Account'}
+          </button>
+        </form>
+
+        <div className="mt-4 text-center text-xs text-[#AAB6BF]">
+          <button
+            type="button"
+            onClick={() => {
+              setMode((m) => (m === 'signin' ? 'signup' : 'signin'));
+              setErrorMsg(null);
+            }}
+            className="hover:text-[#F29A4A] transition-colors"
+          >
+            {mode === 'signin' ? 'New here? Create an account' : 'Already have an account? Sign in'}
+          </button>
+        </div>
+
+        <p className="text-[11px] text-slate-400 mt-5 leading-relaxed">
+          Your camera feed never leaves this device — sign-in protects access to your assistant workspace.
+        </p>
+      </div>
+    </div>
+  );
 }
 
 function SupabaseAuthModal() {
@@ -215,10 +304,10 @@ export function UserMenu({ user }: { user: AppUser }) {
     return <UserButton />;
   }
 
-  return <SupabaseUserMenu user={user} />;
+  return <AccountUserMenu user={user} />;
 }
 
-function SupabaseUserMenu({ user }: { user: AppUser }) {
+function AccountUserMenu({ user }: { user: AppUser }) {
   const [open, setOpen] = useState(false);
   const name = user.name || user.email;
   const avatar = user.avatarUrl;
