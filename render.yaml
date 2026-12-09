@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: navivision-ai-backend
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/models/status
+    envVars:
+      - key: NAVIVISION_CORS_ORIGINS
+        value: "*"

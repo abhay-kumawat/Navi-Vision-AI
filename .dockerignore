@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+.pytest_cache
+**/__pycache__
+**/*.pyc
+node_modules
+dist
+src
+public
+supabase
+**/*.db
+**/*.db-*
