@@ -30,7 +30,7 @@ import { capitalize, describeScene as composeScene, summarize, cleanOcrText } fr
 import { closeModels, loadModels, detectObjectsSmart, classifyVisibleItems, readText, modelsReady, type ModelStatus } from './lib/vision';
 import { supabase } from './lib/supabase';
 import { useAuth } from './lib/auth';
-import { AuthScreen, SignInActionButton, UserMenu } from './components/Auth';
+import { AuthScreen, UserMenu } from './components/Auth';
 import HomeDashboard from './components/HomeDashboard';
 
 const ImageLab = lazy(() => import('./components/ImageLab'));
@@ -119,7 +119,6 @@ function SectionFallback() {
 
 export default function App() {
   const { user, loading } = useAuth();
-  const [showAuthModal, setShowAuthModal] = useState(false);
 
   if (loading) {
     return (
@@ -129,17 +128,14 @@ export default function App() {
     );
   }
 
-  return (
-    <>
-      <AppShell user={user} onOpenAuth={() => setShowAuthModal(true)} />
-      {showAuthModal && !user && (
-        <AuthScreen onClose={() => setShowAuthModal(false)} />
-      )}
-    </>
-  );
+  if (!user) {
+    return <AuthScreen />;
+  }
+
+  return <AppShell user={user} />;
 }
 
-function AppShell({ user, onOpenAuth }: { user: AppUser | null; onOpenAuth: () => void }) {
+function AppShell({ user }: { user: AppUser }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const ocrCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -810,7 +806,7 @@ function AppShell({ user, onOpenAuth }: { user: AppUser | null; onOpenAuth: () =
               <History className="w-4 h-4" />
             </button>
 
-            {user ? <UserMenu user={user} /> : <SignInActionButton onFallbackOpen={onOpenAuth} />}
+            <UserMenu user={user} />
           </div>
         </div>
 

@@ -1,96 +1,72 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { SignIn, SignInButton, UserButton } from '@clerk/react';
+import { SignIn, UserButton } from '@clerk/react';
 import { supabase } from '../lib/supabase';
 import { clerkEnabled, signInWithGoogle, signOut } from '../lib/auth';
 import type { AppUser } from '../types';
-import { AlertCircle, Eye, Loader2, LogOut, Mail, Sparkles, X } from 'lucide-react';
+import { AlertCircle, Eye, Lock, Loader2, LogOut, Mail } from 'lucide-react';
 
-export function SignInActionButton({ onFallbackOpen }: { onFallbackOpen: () => void }) {
+export function AuthScreen() {
   if (clerkEnabled) {
     return (
-      <SignInButton
-        mode="modal"
-        appearance={{
-          variables: {
-            colorPrimary: '#fbbf24',
-            colorPrimaryForeground: '#090d16',
-            colorBackground: '#101622',
-            colorForeground: '#f1f5f9',
-            colorMutedForeground: '#94a3b8',
-            colorInput: '#090d16',
-            colorInputForeground: '#f1f5f9',
-            colorNeutral: '#f1f5f9',
-          },
-        }}
-      >
-        <button
-          type="button"
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-xs sm:text-sm transition-colors shadow-md shadow-amber-400/15"
-        >
-          <Sparkles className="w-3.5 h-3.5" />
-          Sign in
-        </button>
-      </SignInButton>
+      <div className="min-h-[100dvh] bg-[#101820] text-[#F4F5F6] flex flex-col items-center justify-center px-4 py-8 gap-6">
+        <div className="text-center space-y-2 max-w-md">
+          <div className="w-12 h-12 mx-auto rounded-xl bg-[#F29A4A] text-[#101820] flex items-center justify-center shadow-lg shadow-[#F29A4A]/20">
+            <Eye className="w-6 h-6 stroke-[2.2]" />
+          </div>
+          <h1 className="text-2xl font-bold tracking-tight">
+            NaviVision <span className="text-[#F29A4A]">AI</span>
+          </h1>
+          <p className="text-xs sm:text-sm text-[#AAB6BF]">
+            Your World. Understood. Sign in to unlock your visual intelligence companion.
+          </p>
+        </div>
+
+        <SignIn
+          routing="hash"
+          appearance={{
+            variables: {
+              colorPrimary: '#F29A4A',
+              colorPrimaryForeground: '#101820',
+              colorBackground: '#18232D',
+              colorForeground: '#F4F5F6',
+              colorMutedForeground: '#AAB6BF',
+              colorInput: '#101820',
+              colorInputForeground: '#F4F5F6',
+              colorNeutral: '#F4F5F6',
+            },
+          }}
+        />
+      </div>
     );
   }
 
-  return (
-    <button
-      type="button"
-      onClick={onFallbackOpen}
-      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-xs sm:text-sm transition-colors shadow-md shadow-amber-400/15"
-    >
-      <Sparkles className="w-3.5 h-3.5" />
-      Sign in
-    </button>
-  );
-}
-
-export function AuthScreen({ onGuest, onClose }: { onGuest?: () => void; onClose?: () => void }) {
-  if (clerkEnabled) {
+  if (!supabase) {
     return (
-      <div
-        className={
-          onClose
-            ? 'fixed inset-0 z-50 bg-black/75 backdrop-blur-sm text-slate-100 flex items-center justify-center px-4 py-8'
-            : 'min-h-screen bg-[#080b12] text-slate-100 flex items-center justify-center px-4 py-8'
-        }
-      >
-        <div className="relative">
-          {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close sign in"
-              className="absolute -top-3 -right-3 z-10 p-2 rounded-full bg-[#101622] border border-white/15 text-slate-300 hover:text-white shadow-lg transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
-          <SignIn
-            routing="hash"
-            appearance={{
-              variables: {
-                colorPrimary: '#fbbf24',
-                colorPrimaryForeground: '#090d16',
-                colorBackground: '#101622',
-                colorForeground: '#f1f5f9',
-                colorMutedForeground: '#94a3b8',
-                colorInput: '#090d16',
-                colorInputForeground: '#f1f5f9',
-                colorNeutral: '#f1f5f9',
-              },
-            }}
-          />
+      <div className="min-h-[100dvh] bg-[#101820] text-[#F4F5F6] flex items-center justify-center px-4 py-8">
+        <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#18232D] p-8 text-center shadow-2xl space-y-4">
+          <div className="w-12 h-12 mx-auto rounded-xl bg-[#F29A4A]/15 border border-[#F29A4A]/40 text-[#F29A4A] flex items-center justify-center">
+            <Lock className="w-6 h-6" />
+          </div>
+          <h1 className="text-xl font-bold">
+            NaviVision <span className="text-[#F29A4A]">AI</span> — Sign In Required
+          </h1>
+          <p className="text-xs sm:text-sm text-[#AAB6BF] leading-relaxed">
+            Access to NaviVision AI requires authentication, but no authentication provider is configured in this deployment yet.
+          </p>
+          <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-left text-xs text-amber-200 leading-relaxed">
+            Add <code className="font-mono text-amber-100">VITE_CLERK_PUBLISHABLE_KEY</code> (recommended) or{' '}
+            <code className="font-mono text-amber-100">VITE_SUPABASE_URL</code> &amp;{' '}
+            <code className="font-mono text-amber-100">VITE_SUPABASE_ANON_KEY</code> to your Vercel / <code className="font-mono">.env</code> settings and redeploy.
+          </div>
         </div>
       </div>
     );
   }
 
-  return <SupabaseAuthModal onGuest={onGuest} onClose={onClose} />;
+  return <SupabaseAuthModal />;
 }
 
-function SupabaseAuthModal({ onGuest, onClose }: { onGuest?: () => void; onClose?: () => void }) {
+function SupabaseAuthModal() {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -145,32 +121,16 @@ function SupabaseAuthModal({ onGuest, onClose }: { onGuest?: () => void; onClose
   };
 
   return (
-    <div
-      className={
-        onClose
-          ? 'fixed inset-0 z-50 bg-black/75 backdrop-blur-sm text-slate-100 flex items-center justify-center px-4 py-8'
-          : 'min-h-screen bg-[#080b12] text-slate-100 flex items-center justify-center px-4 py-8'
-      }
-    >
-      <div className="relative w-full max-w-md rounded-2xl border border-white/10 bg-[#101622] p-8 text-center shadow-2xl">
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close sign in"
-            className="absolute top-4 right-4 p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 transition-colors"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        )}
-        <div className="w-12 h-12 mx-auto rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center mb-5 shadow-lg shadow-amber-400/20">
+    <div className="min-h-[100dvh] bg-[#101820] text-[#F4F5F6] flex items-center justify-center px-4 py-8">
+      <div className="relative w-full max-w-md rounded-2xl border border-white/10 bg-[#18232D] p-8 text-center shadow-2xl">
+        <div className="w-12 h-12 mx-auto rounded-xl bg-[#F29A4A] text-[#101820] flex items-center justify-center mb-5 shadow-lg shadow-[#F29A4A]/20">
           <Eye className="w-6 h-6 stroke-[2.2]" />
         </div>
         <h1 className="text-2xl font-bold">
-          NaviVision <span className="text-amber-400">AI</span>
+          NaviVision <span className="text-[#F29A4A]">AI</span>
         </h1>
-        <p className="text-slate-400 mt-2 text-sm leading-relaxed">
-          See the World Through AI. Sign in to keep your assistant history private to your account.
+        <p className="text-[#AAB6BF] mt-2 text-sm leading-relaxed">
+          Your World. Understood. Sign in to access NaviVision AI and keep your history private.
         </p>
 
         {errorMsg && (
@@ -193,10 +153,10 @@ function SupabaseAuthModal({ onGuest, onClose }: { onGuest?: () => void; onClose
           Continue with Google
         </button>
 
-        <div className="my-5 flex items-center gap-3 text-xs text-slate-500">
-          <div className="h-px flex-1 bg-slate-800" />
+        <div className="my-5 flex items-center gap-3 text-xs text-slate-400">
+          <div className="h-px flex-1 bg-white/10" />
           <span>or with email</span>
-          <div className="h-px flex-1 bg-slate-800" />
+          <div className="h-px flex-1 bg-white/10" />
         </div>
 
         <form onSubmit={handleEmailSubmit} className="space-y-3 text-left">
@@ -207,7 +167,7 @@ function SupabaseAuthModal({ onGuest, onClose }: { onGuest?: () => void; onClose
             onChange={(e) => setEmail(e.target.value)}
             placeholder="Email address"
             autoComplete="email"
-            className="w-full px-4 py-3 rounded-xl bg-[#090d16] border border-white/10 focus:border-amber-400 outline-none text-sm placeholder:text-slate-500"
+            className="w-full px-4 py-3 rounded-xl bg-[#101820] border border-white/10 focus:border-[#F29A4A] outline-none text-sm placeholder:text-slate-500"
           />
           <input
             type="password"
@@ -217,41 +177,32 @@ function SupabaseAuthModal({ onGuest, onClose }: { onGuest?: () => void; onClose
             onChange={(e) => setPassword(e.target.value)}
             placeholder="Password (min. 6 characters)"
             autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-            className="w-full px-4 py-3 rounded-xl bg-[#090d16] border border-white/10 focus:border-amber-400 outline-none text-sm placeholder:text-slate-500"
+            className="w-full px-4 py-3 rounded-xl bg-[#101820] border border-white/10 focus:border-[#F29A4A] outline-none text-sm placeholder:text-slate-500"
           />
           <button
             type="submit"
             disabled={busy}
-            className="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-sm disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
+            className="w-full py-3 rounded-xl bg-[#F29A4A] hover:bg-[#f5ad69] text-[#101820] font-semibold text-sm disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
           >
             {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
             {mode === 'signin' ? 'Sign in with Email' : 'Create Account'}
           </button>
         </form>
 
-        <div className="mt-4 flex items-center justify-between text-xs text-slate-400">
+        <div className="mt-4 text-center text-xs text-[#AAB6BF]">
           <button
             type="button"
             onClick={() => {
               setMode((m) => (m === 'signin' ? 'signup' : 'signin'));
               setErrorMsg(null);
             }}
-            className="hover:text-amber-300 transition-colors"
+            className="hover:text-[#F29A4A] transition-colors"
           >
             {mode === 'signin' ? 'Need an account? Sign up' : 'Already have an account? Sign in'}
           </button>
-          {onGuest && (
-            <button
-              type="button"
-              onClick={onGuest}
-              className="hover:text-slate-200 underline underline-offset-4 transition-colors"
-            >
-              Continue as guest
-            </button>
-          )}
         </div>
 
-        <p className="text-xs text-slate-500 mt-5 leading-relaxed">
+        <p className="text-xs text-slate-400 mt-5 leading-relaxed">
           Your camera feed never leaves this device — only response text is saved to your history.
         </p>
       </div>
@@ -281,17 +232,17 @@ function SupabaseUserMenu({ user }: { user: AppUser }) {
         {avatar ? (
           <img src={avatar} alt="" className="w-7 h-7 rounded-full" referrerPolicy="no-referrer" />
         ) : (
-          <span className="w-7 h-7 rounded-full bg-amber-400/20 flex items-center justify-center text-xs font-bold text-amber-300">
+          <span className="w-7 h-7 rounded-full bg-[#F29A4A]/20 flex items-center justify-center text-xs font-bold text-[#F29A4A]">
             {(name ?? '?').charAt(0).toUpperCase()}
           </span>
         )}
         <span className="text-sm max-w-[120px] truncate hidden sm:block">{name}</span>
       </button>
       {open && (
-        <div className="absolute right-0 mt-2 w-52 rounded-xl border border-slate-800 bg-[#101622] shadow-xl overflow-hidden z-30">
+        <div className="absolute right-0 mt-2 w-52 rounded-xl border border-slate-800 bg-[#18232D] shadow-xl overflow-hidden z-30">
           <div className="px-4 py-3 border-b border-slate-800">
             <p className="text-sm font-medium truncate">{name}</p>
-            <p className="text-xs text-slate-500 truncate">{user.email}</p>
+            <p className="text-xs text-slate-400 truncate">{user.email}</p>
           </div>
           <button
             onClick={signOut}

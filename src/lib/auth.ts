@@ -64,7 +64,7 @@ export const useAuth = clerkEnabled ? useClerkAuth : useSupabaseAuth;
 
 export async function signInWithGoogle(): Promise<string | null> {
   if (!supabase) {
-    return 'Supabase authentication is not configured in .env. Use Clerk or continue as guest.';
+    return 'Supabase authentication is not configured in environment variables.';
   }
   try {
     const res = await fetch(`${supabaseUrl}/auth/v1/settings`, {
