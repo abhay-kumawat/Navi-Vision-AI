@@ -49,7 +49,15 @@ from backend.database import (
     upsert_campus_location,
 )
 from backend.detector import detector
-from backend.tracker import ByteTracker
+from backend.tracker import ByteTracker, relative_position
+from backend.vocabulary import (
+    DEFAULT_MODE,
+    EVERYDAY_ITEMS,
+    classify_label,
+    get_modes_metadata,
+    is_important_label,
+    parse_find_command,
+)
 from backend.vision_services import (
     analyze_awareness,
     analyze_indian_currency,
@@ -163,6 +171,55 @@ async def models_status() -> dict:
     return await asyncio.to_thread(detector.get_status)
 
 
+@app.get("/api/categories")
+async def list_object_categories() -> dict:
+    return {
+        "default_mode": DEFAULT_MODE,
+        "total_everyday_objects": len(EVERYDAY_ITEMS),
+        "modes": get_modes_metadata(),
+    }
+
+
+def _parse_custom_queries(raw: Optional[object]) -> List[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        return [str(q).strip() for q in raw if str(q).strip()]
+    text = str(raw).strip()
+    if not text:
+        return []
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                return [str(q).strip() for q in parsed if str(q).strip()]
+        except json.JSONDecodeError:
+            pass
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+def _enrich_detections(
+    tracked: List[dict],
+    category_map: Optional[Dict[str, str]] = None,
+    detection_source: str = "coco",
+) -> List[dict]:
+    enriched: List[dict] = []
+    for d in tracked:
+        name = d["class_name"]
+        cat = (category_map or {}).get(name) or classify_label(name)
+        x1, y1, x2, y2 = d["bbox"]
+        enriched.append({
+            **d,
+            "object_name": name,
+            "category": cat,
+            "tracking_id": d["track_id"],
+            "bounding_box": {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
+            "detection_source": detection_source,
+            "important": is_important_label(name),
+        })
+    return enriched
+
+
 @app.post("/api/detect")
 async def detect_image(
     file: UploadFile = File(...),
@@ -171,20 +228,47 @@ async def detect_image(
     imgsz: int = Form(480),
     track: bool = Form(False),
     session_id: Optional[str] = Form(None),
+    mode: Optional[str] = Form(None),
+    custom_queries: Optional[str] = Form(None),
 ) -> dict:
     bgr = await _read_and_decode_upload(file)
     conf, iou, imgsz = _clamp_detect_params(conf, iou, imgsz)
+    queries = _parse_custom_queries(custom_queries)
+    use_everyday = mode is not None or bool(queries)
 
+    cat_map: Dict[str, str] = {}
+    det_meta: Dict[str, object] = {}
     try:
-        raw_dets, inf_ms = await asyncio.to_thread(
-            detector.detect_frame, bgr, conf, iou, imgsz, 0.15 if track else conf
-        )
+        if use_everyday:
+            rich_dets, inf_ms, det_meta = await asyncio.to_thread(
+                detector.detect_everyday,
+                bgr,
+                mode or DEFAULT_MODE,
+                queries,
+                conf,
+                iou,
+                imgsz,
+                0.14 if track else conf,
+            )
+            raw_dets = []
+            for box, score, cid, label, cat, _src in rich_dets:
+                cat_map[label] = cat
+                raw_dets.append((box, score, cid, label))
+            det_source = str(det_meta.get("detection_source", "coco"))
+        else:
+            raw_dets, inf_ms = await asyncio.to_thread(
+                detector.detect_frame, bgr, conf, iou, imgsz, 0.15 if track else conf
+            )
+            det_source = "coco"
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     h, w = bgr.shape[:2]
     if track:
-        tracker = _get_rest_tracker(session_id or "default")
+        tracker_key = session_id or "default"
+        if use_everyday:
+            tracker_key = f"{tracker_key}:{mode or DEFAULT_MODE}:{','.join(queries)}"
+        tracker = _get_rest_tracker(tracker_key)
         tracked = tracker.update(raw_dets, w, h, conf_thresh=conf)
     else:
         tracked = []
@@ -205,12 +289,13 @@ async def detect_image(
                     round(max(0.0, x2 - x1) / max(1, w), 4),
                     round(max(0.0, y2 - y1) / max(1, h), 4),
                 ],
-                "position": "Center",
+                "position": relative_position(np.array([x1, y1, x2, y2]), w, h),
                 "movement": "Stationary",
                 "trail": [],
                 "status": "detected",
             })
 
+    tracked = _enrich_detections(tracked, cat_map, det_source)
     counts = dict(Counter(d["class_name"] for d in tracked))
     status_info = detector.get_status()
     return {
@@ -219,8 +304,12 @@ async def detect_image(
         "inference_ms": round(inf_ms, 1),
         "counts": counts,
         "detections": tracked,
-        "model": status_info["model"],
+        "model": det_meta.get("model") or status_info["model"],
         "device": status_info["device"],
+        "mode": det_meta.get("mode", "coco"),
+        "detection_source": det_source,
+        "unsupported_requested": det_meta.get("unsupported_requested", []),
+        "recognition_message": None if tracked else "Object not confidently recognized.",
     }
 
 
@@ -228,9 +317,11 @@ async def detect_image(
 async def ws_live_detection(websocket: WebSocket) -> None:
     await websocket.accept()
     tracker = ByteTracker()
-    conf_thresh = 0.35
+    conf_thresh = 0.28
     iou_thresh = 0.45
     imgsz = 480
+    detect_mode = DEFAULT_MODE
+    custom_queries: List[str] = []
     frame_seq = 0
     recent_times: deque[float] = deque(maxlen=15)
 
@@ -242,7 +333,7 @@ async def ws_live_detection(websocket: WebSocket) -> None:
     await websocket.send_json({"type": "status", **status_info})
 
     async def receiver() -> None:
-        nonlocal latest_bytes, conf_thresh, iou_thresh, imgsz, closed
+        nonlocal latest_bytes, conf_thresh, iou_thresh, imgsz, detect_mode, custom_queries, closed
         try:
             while True:
                 msg = await websocket.receive()
@@ -265,6 +356,17 @@ async def ws_live_detection(websocket: WebSocket) -> None:
                         if "imgsz" in payload:
                             raw_sz = int(payload["imgsz"])
                             imgsz = max(320, min(960, (raw_sz // 32) * 32))
+                        if "detect_mode" in payload or "mode" in payload:
+                            new_mode = str(payload.get("detect_mode") or payload.get("mode") or DEFAULT_MODE).strip().lower()
+                            if new_mode != detect_mode:
+                                detect_mode = new_mode
+                                tracker.reset()
+                        if "custom_queries" in payload:
+                            new_queries = _parse_custom_queries(payload["custom_queries"])
+                            if new_queries != custom_queries:
+                                custom_queries = new_queries
+                                if detect_mode == "custom":
+                                    tracker.reset()
                         if payload.get("reset_tracker"):
                             tracker.reset()
                     elif mtype == "ping":
@@ -296,14 +398,28 @@ async def ws_live_detection(websocket: WebSocket) -> None:
 
             h, w = bgr.shape[:2]
             try:
-                raw_dets, inf_ms = await asyncio.to_thread(
-                    detector.detect_frame, bgr, conf_thresh, iou_thresh, imgsz, 0.15
+                rich_dets, inf_ms, det_meta = await asyncio.to_thread(
+                    detector.detect_everyday,
+                    bgr,
+                    detect_mode,
+                    custom_queries,
+                    conf_thresh,
+                    iou_thresh,
+                    imgsz,
+                    0.14,
                 )
             except RuntimeError as exc:
                 await websocket.send_json({"type": "error", "message": str(exc)})
                 continue
 
-            tracked = tracker.update(raw_dets, w, h, conf_thresh=conf_thresh)
+            cat_map = {label: cat for _b, _s, _c, label, cat, _src in rich_dets}
+            raw_dets = [(box, score, cid, label) for box, score, cid, label, _cat, _src in rich_dets]
+            det_source = str(det_meta.get("detection_source", "coco"))
+            tracked = _enrich_detections(
+                tracker.update(raw_dets, w, h, conf_thresh=conf_thresh),
+                cat_map,
+                det_source,
+            )
             proc_fps = _compute_fps(recent_times, inf_ms)
 
             counts = dict(Counter(d["class_name"] for d in tracked))
@@ -318,6 +434,11 @@ async def ws_live_detection(websocket: WebSocket) -> None:
                 "counts": counts,
                 "unique_ids": len({d["track_id"] for d in tracked}),
                 "detections": tracked,
+                "detect_mode": det_meta.get("mode", detect_mode),
+                "detection_source": det_source,
+                "active_model": det_meta.get("model"),
+                "unsupported_requested": det_meta.get("unsupported_requested", []),
+                "recognition_message": None if tracked else "Object not confidently recognized.",
             })
     except WebSocketDisconnect:
         pass
@@ -351,12 +472,17 @@ async def companion_analyze(
 
     h, w = bgr.shape[:2]
     try:
-        raw_dets, inf_ms = await asyncio.to_thread(detector.detect_frame, bgr, conf, 0.45, 480, 0.15)
+        rich_dets, inf_ms, det_meta = await asyncio.to_thread(
+            detector.detect_everyday, bgr, DEFAULT_MODE, None, conf, 0.45, 480, 0.14
+        )
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+    cat_map = {label: cat for _b, _s, _c, label, cat, _src in rich_dets}
+    raw_dets = [(box, score, cid, label) for box, score, cid, label, _cat, _src in rich_dets]
+    det_source = str(det_meta.get("detection_source", "coco"))
     tracker = _get_rest_tracker(f"cmp:{session_id}")
-    tracked = tracker.update(raw_dets, w, h, conf_thresh=conf)
+    tracked = _enrich_detections(tracker.update(raw_dets, w, h, conf_thresh=conf), cat_map, det_source)
 
     ocr_text = ""
     if check_text:
@@ -471,14 +597,21 @@ async def ws_live_companion(websocket: WebSocket) -> None:
 
             h, w = bgr.shape[:2]
             try:
-                raw_dets, inf_ms = await asyncio.to_thread(
-                    detector.detect_frame, bgr, conf_thresh, 0.45, imgsz, 0.15
+                rich_dets, inf_ms, det_meta = await asyncio.to_thread(
+                    detector.detect_everyday, bgr, DEFAULT_MODE, None, conf_thresh, 0.45, imgsz, 0.14
                 )
             except RuntimeError as exc:
                 await websocket.send_json({"type": "error", "message": str(exc)})
                 continue
 
-            tracked = tracker.update(raw_dets, w, h, conf_thresh=conf_thresh)
+            cat_map = {label: cat for _b, _s, _c, label, cat, _src in rich_dets}
+            raw_dets = [(box, score, cid, label) for box, score, cid, label, _cat, _src in rich_dets]
+            det_source = str(det_meta.get("detection_source", "coco"))
+            tracked = _enrich_detections(
+                tracker.update(raw_dets, w, h, conf_thresh=conf_thresh),
+                cat_map,
+                det_source,
+            )
             ocr_text = ""
             if check_signboard and frame_seq % 6 == 0:
                 ocr_res = await asyncio.to_thread(ocr_engine.read, bgr)
@@ -559,6 +692,111 @@ async def api_memory_clear() -> dict:
 
 
 # ==============================================================================
+# 3B. Find Anything — Voice-Controlled Object Search
+# ==============================================================================
+
+class FindParseBody(BaseModel):
+    command: str = Field(..., min_length=1, max_length=250)
+
+
+@app.post("/api/find/parse")
+async def api_find_parse(body: FindParseBody) -> dict:
+    parsed = parse_find_command(body.command)
+    status_info = await asyncio.to_thread(detector.get_status)
+    open_vocab_avail = status_info.get("open_vocab_status") in ("ready", "available_lazy")
+    supported = open_vocab_avail or bool(parsed["coco_supported"])
+    return {
+        **parsed,
+        "supported": supported,
+        "runtime_mode": "open_vocabulary" if open_vocab_avail else "coco",
+        "unsupported_reason": (
+            None
+            if supported or not parsed["target_object"]
+            else f"'{parsed['display_name']}' is outside the COCO 80 fallback vocabulary and requires YOLO-World weights."
+        ),
+    }
+
+
+@app.post("/api/find/search")
+async def api_find_search(
+    file: Optional[UploadFile] = File(None),
+    command: str = Form(...),
+    method: Optional[str] = Form(None),
+    conf: float = Form(0.28),
+    imgsz: int = Form(480),
+    session_id: str = Form("find_anything"),
+) -> dict:
+    parsed = parse_find_command(command)
+    effective_method = method if method in ("live", "memory") else parsed["method"]
+
+    if effective_method == "memory":
+        search_term = parsed["target_object"] or command.strip()
+        mem_res = await asyncio.to_thread(search_memories, search_term)
+        return {
+            "method": "memory",
+            "parsed": parsed,
+            "matches": mem_res.get("matches", []),
+            "spoken": mem_res.get("answer", "No saved observation found."),
+            "state": "Object Found" if mem_res.get("matches") else "Object Not Found",
+        }
+
+    if file is None:
+        raise HTTPException(status_code=400, detail="Camera image file is required for live search.")
+    if not parsed["search_queries"]:
+        raise HTTPException(status_code=400, detail="Could not extract an object name from command.")
+
+    bgr = await _read_and_decode_upload(file)
+    conf, iou, imgsz = _clamp_detect_params(conf, 0.45, imgsz)
+    try:
+        rich_dets, inf_ms, det_meta = await asyncio.to_thread(
+            detector.detect_everyday,
+            bgr,
+            "custom",
+            parsed["search_queries"],
+            conf,
+            iou,
+            imgsz,
+            0.14,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    h, w = bgr.shape[:2]
+    cat_map = {label: cat for _b, _s, _c, label, cat, _src in rich_dets}
+    raw_dets = [(box, score, cid, label) for box, score, cid, label, _cat, _src in rich_dets]
+    det_source = str(det_meta.get("detection_source", "coco"))
+    tracker = _get_rest_tracker(f"find:{session_id}:{parsed['target_object']}")
+    tracked = _enrich_detections(tracker.update(raw_dets, w, h, conf_thresh=conf), cat_map, det_source)
+
+    count = len(tracked)
+    target_label = parsed["display_name"] or parsed["target_object"]
+    if count == 0:
+        state = "Object Not Found"
+        spoken = "I cannot see that object in the current view. Try moving the camera."
+    elif count == 1:
+        state = "Object Found"
+        pos = tracked[0]["position"].lower()
+        pos_phrase = "near the center" if pos == "center" else f"near the {pos}"
+        spoken = f"Your {target_label} is detected {pos_phrase}."
+    else:
+        state = "Multiple Objects Found"
+        spoken = f"{count} matching {target_label} items detected in view."
+
+    return {
+        "method": "live",
+        "parsed": parsed,
+        "state": state,
+        "spoken": spoken,
+        "frame_width": w,
+        "frame_height": h,
+        "inference_ms": round(inf_ms, 1),
+        "detections": tracked,
+        "detection_source": det_source,
+        "unsupported_requested": det_meta.get("unsupported_requested", []),
+    }
+
+
+# ==============================================================================
 # 4. Smart Haptic Awareness
 # ==============================================================================
 
@@ -574,18 +812,24 @@ async def api_awareness_analyze(
 
     h, w = bgr.shape[:2]
     try:
-        raw_dets, inf_ms = await asyncio.to_thread(detector.detect_frame, bgr, conf, 0.45, imgsz, 0.15)
+        rich_dets, inf_ms, det_meta = await asyncio.to_thread(
+            detector.detect_everyday, bgr, DEFAULT_MODE, None, conf, 0.45, imgsz, 0.14
+        )
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+    cat_map = {label: cat for _b, _s, _c, label, cat, _src in rich_dets}
+    raw_dets = [(box, score, cid, label) for box, score, cid, label, _cat, _src in rich_dets]
+    det_source = str(det_meta.get("detection_source", "coco"))
     tracker = _get_rest_tracker("awareness")
-    tracked = tracker.update(raw_dets, w, h, conf_thresh=conf)
+    tracked = _enrich_detections(tracker.update(raw_dets, w, h, conf_thresh=conf), cat_map, det_source)
     awareness = analyze_awareness(tracked, w, h, sensitivity=sensitivity)
     return {
         "frame_width": w,
         "frame_height": h,
         "inference_ms": round(inf_ms, 1),
         "detections": tracked,
+        "detection_source": det_source,
         **awareness,
     }
 

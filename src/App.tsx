@@ -7,7 +7,7 @@ import {
   Home, Bookmark, Bus, Compass, HandHelping, Vibrate, Flashlight,
   Copy, Check, Upload, WifiOff, MoreHorizontal, Download,
 } from 'lucide-react';
-import type { AppUser, DetectedObject, NavSection, SessionRecord } from './types';
+import type { AppUser, DetectedObject, FindSearchMethod, NavSection, SessionRecord } from './types';
 import { apiFetch } from './lib/api';
 import {
   attachCameraBackgroundRelease,
@@ -37,6 +37,7 @@ import HomeDashboard from './components/HomeDashboard';
 const ImageLab = lazy(() => import('./components/ImageLab'));
 const Analytics = lazy(() => import('./components/Analytics'));
 const LiveObjectMonitor = lazy(() => import('./components/LiveObjectMonitor'));
+const FindAnythingView = lazy(() => import('./components/FindAnythingView'));
 const CompanionView = lazy(() => import('./components/CompanionView'));
 const MemoryView = lazy(() => import('./components/MemoryView'));
 const AwarenessView = lazy(() => import('./components/AwarenessView'));
@@ -86,6 +87,7 @@ const SIDEBAR_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Home }>
   { id: 'home', label: 'Home', icon: Home },
   { id: 'companion', label: 'Live Companion', icon: Radio },
   { id: 'monitor', label: 'Live Object Monitor', icon: Cctv },
+  { id: 'find', label: 'Find Anything', icon: Crosshair },
   { id: 'memory', label: 'Find My Things', icon: Bookmark },
   { id: 'reader', label: 'Smart Reader', icon: ScanText },
   { id: 'travel', label: 'Smart Travel', icon: Bus },
@@ -153,6 +155,7 @@ function AppShell({ user }: { user: AppUser }) {
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [companionQuestion, setCompanionQuestion] = useState<string | null>(null);
   const [memoryQuery, setMemoryQuery] = useState<string | null>(null);
+  const [findCommand, setFindCommand] = useState<{ text: string; method?: FindSearchMethod } | null>(null);
   const [backendStatusLabel, setBackendStatusLabel] = useState('Checking...');
 
   // Accessibility & Privacy Settings
@@ -719,9 +722,24 @@ function AppShell({ user }: { user: AppUser }) {
     unlockSpeech();
     const low = q.toLowerCase();
 
-    if (low.includes('where') || low.includes('leave') || low.includes('keys') || low.includes('wallet') || low.includes('bottle')) {
-      setMemoryQuery(q);
-      navigateTo('memory');
+    if (low.includes('last see') || low.includes('last saw') || low.includes('last seen') || low.includes('did i leave')) {
+      setFindCommand({ text: q, method: 'memory' });
+      navigateTo('find');
+      return;
+    }
+    if (
+      low.includes('find') ||
+      low.includes('locate') ||
+      low.includes('search for') ||
+      low.includes('look for') ||
+      low.includes('where is') ||
+      low.includes('where are') ||
+      low.includes('keys') ||
+      low.includes('wallet') ||
+      low.includes('bottle')
+    ) {
+      setFindCommand({ text: q, method: 'live' });
+      navigateTo('find');
       return;
     }
     if (low.includes('helper') || low.includes('contact')) {
@@ -884,6 +902,19 @@ function AppShell({ user }: { user: AppUser }) {
 
                 {section === 'monitor' && (
                   <LiveObjectMonitor onCameraActivated={() => { if (cameraOn) stopCamera(); }} />
+                )}
+
+                {section === 'find' && (
+                  <FindAnythingView
+                    initialCommand={findCommand?.text}
+                    initialMethod={findCommand?.method}
+                    onClearInitial={() => setFindCommand(null)}
+                    onCameraActivated={() => { if (cameraOn) stopCamera(); }}
+                    onNavigateToMemory={(mq) => {
+                      if (mq) setMemoryQuery(mq);
+                      navigateTo('memory');
+                    }}
+                  />
                 )}
 
                 {section === 'memory' && (
@@ -1354,10 +1385,10 @@ function AppShell({ user }: { user: AppUser }) {
               onClick={() => navigateTo('companion')}
             />
             <MobileNavTab
-              active={section === 'reader' && mode === 'search'}
+              active={section === 'find'}
               icon={Search}
               label="Find"
-              onClick={() => openReaderWithMode('search')}
+              onClick={() => navigateTo('find')}
             />
             <MobileNavTab
               active={section === 'reader' && mode === 'text'}

@@ -25,13 +25,36 @@ export interface SessionRecord {
 
 export type VoiceAnnouncementMode = 'all' | 'important' | 'new' | 'disabled';
 
+export type ObjectCategoryModeId =
+  | 'everyday'
+  | 'home'
+  | 'study'
+  | 'kitchen'
+  | 'personal'
+  | 'travel'
+  | 'healthcare'
+  | 'custom';
+
+export interface ObjectCategoryModeMeta {
+  id: ObjectCategoryModeId;
+  name: string;
+  description: string;
+  object_count: number;
+  sample_objects: string[];
+  all_objects: string[];
+}
+
 export interface LiveTrackedObject {
   track_id: number;
+  tracking_id?: number;
   display_id: string;
   class_id: number;
   class_name: string;
+  object_name?: string;
+  category?: string;
   confidence: number;
   bbox: [number, number, number, number];
+  bounding_box?: { x1: number; y1: number; x2: number; y2: number };
   bbox_norm: [number, number, number, number];
   position: string;
   movement: 'Moving Left' | 'Moving Right' | 'Moving Up' | 'Moving Down' | 'Stationary';
@@ -39,6 +62,8 @@ export interface LiveTrackedObject {
   first_seen?: number;
   last_seen?: number;
   status: string;
+  detection_source?: 'open_vocabulary' | 'coco';
+  important?: boolean;
 }
 
 export interface LiveDetectionMessage {
@@ -56,6 +81,11 @@ export interface LiveDetectionMessage {
   status?: string;
   model?: string | null;
   device?: string;
+  detect_mode?: ObjectCategoryModeId;
+  detection_source?: 'open_vocabulary' | 'coco';
+  active_model?: string | null;
+  unsupported_requested?: string[];
+  recognition_message?: string | null;
 }
 
 export interface BackendModelStatus {
@@ -70,6 +100,13 @@ export interface BackendModelStatus {
   load_ms: number | null;
   error: string | null;
   tracker: string;
+  open_vocab_model?: string | null;
+  open_vocab_loaded?: boolean;
+  open_vocab_status?: string;
+  open_vocab_load_ms?: number | null;
+  open_vocab_error?: string | null;
+  supported_everyday_count?: number;
+  modes?: ObjectCategoryModeMeta[];
   custom_model_note?: string;
 }
 
@@ -84,6 +121,7 @@ export type NavSection =
   | 'home'
   | 'companion'
   | 'monitor'
+  | 'find'
   | 'memory'
   | 'reader'
   | 'travel'
@@ -93,6 +131,38 @@ export type NavSection =
   | 'moments'
   | 'lab'
   | 'settings';
+
+export type FindSearchMethod = 'live' | 'memory';
+
+export type FindSearchState =
+  | 'Waiting for Command'
+  | 'Listening'
+  | 'Searching'
+  | 'Object Found'
+  | 'Multiple Objects Found'
+  | 'Object Not Found'
+  | 'Search Cancelled'
+  | 'Camera Permission Required';
+
+export interface FindCommandParsed {
+  rawCommand: string;
+  method: FindSearchMethod;
+  targetObject: string;
+  displayName: string;
+  category: string;
+  searchQueries: string[];
+  cocoSupported: boolean;
+}
+
+export interface FindHistoryEntry {
+  id: string;
+  query: string;
+  objectCategory: string;
+  method: FindSearchMethod;
+  timestamp: string;
+  status: string;
+  matchCount: number;
+}
 
 export type CompanionMode = 'continuous' | 'quiet' | 'important' | 'new';
 

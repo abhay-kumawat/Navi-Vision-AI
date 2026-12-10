@@ -71,9 +71,9 @@ export default function HomeDashboard({
     },
     {
       label: 'Find Anything',
-      sub: 'Locate items in view',
+      sub: 'Just Ask. NaviVision Finds.',
       icon: Search,
-      action: () => onOpenReaderMode('search'),
+      action: () => onNavigate('find'),
     },
     {
       label: 'Read Text',
@@ -108,6 +108,13 @@ export default function HomeDashboard({
       subtitle: 'Hands-free event-based voice narration & Q&A.',
       badge: 'Proactive AI',
       icon: Radio,
+    },
+    {
+      section: 'find',
+      title: 'Find Anything',
+      subtitle: 'Voice-controlled live camera & memory object search.',
+      badge: 'Voice Search',
+      icon: Search,
     },
     {
       section: 'monitor',

@@ -1,6 +1,9 @@
 """
-YOLO object detection engine with model caching, CPU/GPU detection,
-Ultralytics .pt support (when PyTorch loads) and ONNX Runtime fallback.
+YOLO object detection engine with:
+1. Fast cached COCO 80-class baseline detector (ONNX Runtime / Ultralytics).
+2. Lazy-loaded Open-Vocabulary YOLO-World v2 detector with precomputed CLIP
+   embeddings for Everyday Object Intelligence (8 category modes + custom query).
+3. Cross-class duplicate suppression, CPU/GPU detection, and graceful fallback.
 """
 
 from __future__ import annotations
@@ -9,13 +12,25 @@ import ast
 from pathlib import Path
 import threading
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 import onnxruntime as ort
 
+from backend.vocabulary import (
+    DEFAULT_MODE,
+    DETECTION_LIMITATIONS,
+    EVERYDAY_ITEMS,
+    VocabularyItem,
+    get_modes_metadata,
+    normalize_coco_label,
+    resolve_mode_items,
+)
+
 MODELS_DIR = Path(__file__).resolve().parent / "models"
+EMBEDDINGS_PATH = MODELS_DIR / "everyday_clip_embeddings.npz"
+CLIP_MODEL_ID = "openai/clip-vit-base-patch32"
 
 COCO_CLASSES = [
     "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck",
@@ -44,7 +59,6 @@ def _letterbox(
 
     resized = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
 
-    # Pad to multiple of 32 for dynamic YOLO ONNX models
     pad_w = (32 - (new_w % 32)) % 32
     pad_h = (32 - (new_h % 32)) % 32
     top = pad_h // 2
@@ -58,11 +72,45 @@ def _letterbox(
     return padded, scale, (left, top)
 
 
+def _box_iou_xyxy(box_a: np.ndarray, box_b: np.ndarray) -> float:
+    x1 = max(float(box_a[0]), float(box_b[0]))
+    y1 = max(float(box_a[1]), float(box_b[1]))
+    x2 = min(float(box_a[2]), float(box_b[2]))
+    y2 = min(float(box_a[3]), float(box_b[3]))
+    inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    if inter <= 0.0:
+        return 0.0
+    area_a = max(0.0, float(box_a[2] - box_a[0])) * max(0.0, float(box_a[3] - box_a[1]))
+    area_b = max(0.0, float(box_b[2] - box_b[0])) * max(0.0, float(box_b[3] - box_b[1]))
+    return inter / (area_a + area_b - inter + 1e-6)
+
+
+def _suppress_cross_class_duplicates(
+    detections: List[Tuple[np.ndarray, float, int, str, str, str]],
+    iou_thresh: float = 0.72,
+) -> List[Tuple[np.ndarray, float, int, str, str, str]]:
+    """Keep the highest-confidence label when near-identical boxes fire across similar text prompts."""
+    if len(detections) <= 1:
+        return detections
+    ordered = sorted(detections, key=lambda d: d[1], reverse=True)
+    kept: List[Tuple[np.ndarray, float, int, str, str, str]] = []
+    for cand in ordered:
+        duplicate = False
+        for existing in kept:
+            if _box_iou_xyxy(cand[0], existing[0]) >= iou_thresh:
+                duplicate = True
+                break
+        if not duplicate:
+            kept.append(cand)
+    return kept
+
+
 class YOLODetector:
-    """Thread-safe singleton YOLO detector supporting ONNX Runtime and Ultralytics."""
+    """Thread-safe singleton YOLO + Open-Vocabulary Everyday Object detector."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._world_lock = threading.Lock()
         self._loaded = False
         self._status = "idle"
         self._error: Optional[str] = None
@@ -77,6 +125,24 @@ class YOLODetector:
         self._pt_model = None
         self._load_ms: Optional[float] = None
 
+        # Open-Vocabulary YOLO-World v2 state (lazy loaded on first everyday request)
+        self._world_attempted = False
+        self._world_loaded = False
+        self._world_status = "standby"
+        self._world_error: Optional[str] = None
+        self._world_model_name: Optional[str] = None
+        self._world_path: Optional[Path] = None
+        self._world_model = None
+        self._world_load_ms: Optional[float] = None
+        self._active_world_sig: Optional[Tuple[str, ...]] = None
+
+        # CLIP text embeddings: precomputed .npz + lazy CLIP model for custom search prompts
+        self._precomputed_embeddings: Dict[str, np.ndarray] = {}
+        self._clip_lock = threading.Lock()
+        self._clip_tokenizer = None
+        self._clip_text_model = None
+        self._clip_error: Optional[str] = None
+
     def ensure_loaded(self) -> None:
         if self._loaded or self._status == "missing_weights":
             return
@@ -85,21 +151,27 @@ class YOLODetector:
                 return
             self._load_locked()
 
-    def _find_model_file(self) -> Tuple[Optional[Path], Optional[Path]]:
+    def _find_model_files(self) -> Tuple[Optional[Path], Optional[Path], Optional[Path]]:
         MODELS_DIR.mkdir(parents=True, exist_ok=True)
-        pt_candidates = sorted(MODELS_DIR.glob("*.pt"))
+        world_candidates = sorted(MODELS_DIR.glob("*world*.pt"))
+        pt_candidates = [p for p in sorted(MODELS_DIR.glob("*.pt")) if p not in world_candidates]
         onnx_candidates = sorted(MODELS_DIR.glob("*.onnx"))
-        pt_path = pt_candidates[0] if pt_candidates else None
-        onnx_path = onnx_candidates[0] if onnx_candidates else None
-        return pt_path, onnx_path
+        return (
+            pt_candidates[0] if pt_candidates else None,
+            onnx_candidates[0] if onnx_candidates else None,
+            world_candidates[0] if world_candidates else None,
+        )
 
     def _load_locked(self) -> None:
         self._status = "loading"
         self._error = None
         t0 = time.perf_counter()
-        pt_path, onnx_path = self._find_model_file()
+        pt_path, onnx_path, world_path = self._find_model_files()
+        if world_path is not None:
+            self._world_path = world_path
+            self._world_model_name = world_path.name
 
-        # 1. Try Ultralytics PyTorch model if .pt exists and torch loads cleanly
+        # 1. Try Ultralytics base COCO model only if a non-world .pt is explicitly supplied
         if pt_path is not None:
             try:
                 import torch
@@ -120,10 +192,9 @@ class YOLODetector:
                 self._load_ms = round((time.perf_counter() - t0) * 1000, 1)
                 return
             except Exception as exc:
-                # Fall through to ONNX Runtime if torch DLLs are blocked by OS policy
                 self._error = f"PyTorch/Ultralytics unavailable ({exc}); checking ONNX Runtime."
 
-        # 2. Load ONNX Runtime model
+        # 2. Load ONNX Runtime COCO baseline model
         if onnx_path is not None:
             try:
                 available = ort.get_available_providers()
@@ -177,8 +248,120 @@ class YOLODetector:
             "Place a pretrained .onnx (e.g. yolov8n.onnx) or .pt weights file in backend/models/."
         )
 
+    def _load_precomputed_embeddings(self) -> None:
+        if self._precomputed_embeddings or not EMBEDDINGS_PATH.exists():
+            return
+        try:
+            data = np.load(str(EMBEDDINGS_PATH), allow_pickle=False)
+            prompts = data["prompts"].tolist()
+            embs = data["embeddings"].astype(np.float32)
+            for prompt, vec in zip(prompts, embs):
+                self._precomputed_embeddings[str(prompt).strip().lower()] = vec
+        except Exception as exc:
+            self._world_error = f"Failed to read everyday CLIP cache: {exc}"
+
+    def _encode_prompts(self, prompts: List[str]) -> Optional[np.ndarray]:
+        """Return (1, len(prompts), 512) L2-normalized CLIP text embeddings or None."""
+        self._load_precomputed_embeddings()
+        missing = [p for p in prompts if p.lower() not in self._precomputed_embeddings]
+        if missing:
+            with self._clip_lock:
+                still_missing = [p for p in missing if p.lower() not in self._precomputed_embeddings]
+                if still_missing:
+                    try:
+                        import torch
+                        from transformers import CLIPTextModelWithProjection, CLIPTokenizer
+
+                        if self._clip_tokenizer is None or self._clip_text_model is None:
+                            try:
+                                self._clip_tokenizer = CLIPTokenizer.from_pretrained(
+                                    CLIP_MODEL_ID, local_files_only=True
+                                )
+                                self._clip_text_model = CLIPTextModelWithProjection.from_pretrained(
+                                    CLIP_MODEL_ID, local_files_only=True
+                                ).eval()
+                            except Exception:
+                                self._clip_tokenizer = CLIPTokenizer.from_pretrained(CLIP_MODEL_ID)
+                                self._clip_text_model = CLIPTextModelWithProjection.from_pretrained(
+                                    CLIP_MODEL_ID
+                                ).eval()
+
+                        with torch.no_grad():
+                            inputs = self._clip_tokenizer(
+                                text=still_missing,
+                                return_tensors="pt",
+                                padding=True,
+                                truncation=True,
+                            )
+                            emb = self._clip_text_model(**inputs).text_embeds
+                            emb = (emb / emb.norm(p=2, dim=-1, keepdim=True)).cpu().numpy().astype(np.float32)
+
+                        if len(self._precomputed_embeddings) > 512:
+                            # Keep precomputed baseline, evict dynamic custom entries if huge
+                            base_keys = {item.prompt.lower() for item in EVERYDAY_ITEMS}
+                            for k in list(self._precomputed_embeddings.keys()):
+                                if k not in base_keys:
+                                    self._precomputed_embeddings.pop(k, None)
+
+                        for p, vec in zip(still_missing, emb):
+                            self._precomputed_embeddings[p.lower()] = vec
+                    except Exception as exc:
+                        self._clip_error = str(exc)
+                        return None
+
+        vectors = [self._precomputed_embeddings[p.lower()] for p in prompts]
+        return np.stack(vectors, axis=0)[np.newaxis, ...].astype(np.float32)
+
+    def ensure_open_vocab_loaded(self) -> bool:
+        """Lazy-load YOLO-World v2 + precomputed CLIP embeddings when supported."""
+        if self._world_loaded:
+            return True
+        if self._world_attempted and self._world_status in ("unavailable", "missing_weights"):
+            return False
+
+        with self._world_lock:
+            if self._world_loaded:
+                return True
+            if self._world_attempted and self._world_status in ("unavailable", "missing_weights"):
+                return False
+
+            self._world_attempted = True
+            _, _, world_path = self._find_model_files()
+            if world_path is None:
+                self._world_status = "missing_weights"
+                self._world_error = "yolov8s-worldv2.pt not present in backend/models/; using COCO 80 baseline."
+                return False
+
+            t0 = time.perf_counter()
+            self._world_model_name = world_path.name
+            self._world_path = world_path
+            self._load_precomputed_embeddings()
+            try:
+                import torch
+                from ultralytics import YOLOWorld
+
+                device = "cuda:0" if torch.cuda.is_available() else "cpu"
+                model = YOLOWorld(str(world_path))
+                model.to(device)
+                self._world_model = model
+                self._world_loaded = True
+                self._world_status = "ready"
+                self._world_error = None
+                self._world_load_ms = round((time.perf_counter() - t0) * 1000, 1)
+                return True
+            except Exception as exc:
+                self._world_loaded = False
+                self._world_status = "unavailable"
+                self._world_error = f"Open-vocabulary runtime unavailable ({exc}); using COCO 80 fallback."
+                return False
+
     def get_status(self) -> dict:
         self.ensure_loaded()
+        _, _, world_path = self._find_model_files()
+        if world_path is not None and not self._world_attempted:
+            self._world_model_name = world_path.name
+            self._world_status = "available_lazy"
+
         return {
             "status": self._status,
             "loaded": self._loaded,
@@ -191,10 +374,17 @@ class YOLODetector:
             "load_ms": self._load_ms,
             "error": self._error,
             "tracker": "ByteTrack",
+            "open_vocab_model": self._world_model_name,
+            "open_vocab_loaded": self._world_loaded,
+            "open_vocab_status": self._world_status,
+            "open_vocab_load_ms": self._world_load_ms,
+            "open_vocab_error": self._world_error,
+            "supported_everyday_count": len(EVERYDAY_ITEMS),
+            "modes": get_modes_metadata(),
+            "limitations": DETECTION_LIMITATIONS,
             "custom_model_note": (
-                "Supports COCO 80 pretrained classes. For custom classes, export your custom "
-                "Ultralytics YOLO (.pt -> .onnx) or integrate an open-vocabulary model like YOLO-World "
-                "into backend/models/."
+                "Everyday Object Intelligence uses YOLO-World v2 open-vocabulary detection + ByteTrack when PyTorch loads, "
+                "with automatic COCO 80 ONNX fallback on CPU-only/lightweight hosts."
             ),
         }
 
@@ -207,7 +397,7 @@ class YOLODetector:
         min_raw_conf: float = 0.15,
     ) -> Tuple[List[Tuple[np.ndarray, float, int, str]], float]:
         """
-        Run real YOLO inference + NMS on a BGR image.
+        Run baseline COCO YOLO inference + NMS on a BGR image.
         Returns (list of (xyxy_box, score, class_id, class_name), inference_ms).
         """
         self.ensure_loaded()
@@ -242,13 +432,12 @@ class YOLODetector:
         padded, scale, (pad_x, pad_y) = _letterbox(bgr_image, new_shape=imgsz)
         rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
         blob = rgb.astype(np.float32) / 255.0
-        blob = np.transpose(blob, (2, 0, 1))[np.newaxis, ...]  # (1, 3, H, W)
+        blob = np.transpose(blob, (2, 0, 1))[np.newaxis, ...]
 
         outputs = self._session.run(None, {self._input_name: blob})
         preds = outputs[0]
         if preds.ndim == 3:
             preds = preds[0]
-        # YOLOv8 ONNX output is (4 + num_classes, num_anchors) -> transpose to (num_anchors, 4 + num_classes)
         if preds.shape[0] < preds.shape[1]:
             preds = preds.T
 
@@ -269,7 +458,6 @@ class YOLODetector:
         scores = scores[keep_mask]
         class_ids = class_ids[keep_mask]
 
-        # Convert cx, cy, w, h -> top-left x, y, w, h for cv2.dnn.NMSBoxes
         cx = boxes_cxcywh[:, 0]
         cy = boxes_cxcywh[:, 1]
         bw = boxes_cxcywh[:, 2]
@@ -301,6 +489,118 @@ class YOLODetector:
                 detections.append((box_xyxy, float(scores[idx]), cid, cname))
 
         return detections, (time.perf_counter() - t0) * 1000.0
+
+    def detect_everyday(
+        self,
+        bgr_image: np.ndarray,
+        mode: str = DEFAULT_MODE,
+        custom_queries: Optional[List[str]] = None,
+        conf_thresh: float = 0.25,
+        iou_thresh: float = 0.45,
+        imgsz: int = 480,
+        min_raw_conf: float = 0.14,
+    ) -> Tuple[List[Tuple[np.ndarray, float, int, str, str, str]], float, Dict[str, Any]]:
+        """
+        Run Everyday Object Intelligence inference configured by category mode or custom queries.
+        Returns (detections, inference_ms, metadata) where each detection is:
+            (xyxy_box, score, class_id, object_name, category, detection_source)
+        """
+        resolved_mode, items = resolve_mode_items(mode, custom_queries)
+        if resolved_mode == "custom" and not items:
+            return [], 0.0, {
+                "mode": "custom",
+                "detection_source": "open_vocabulary" if self._world_loaded else "coco",
+                "active_classes": [],
+                "unsupported_requested": [],
+                "message": "Enter one or more object names to search.",
+            }
+
+        # Path A: Open-Vocabulary YOLO-World v2
+        if self.ensure_open_vocab_loaded() and self._world_model is not None:
+            prompts = [item.prompt for item in items]
+            embs = self._encode_prompts(prompts)
+            if embs is not None:
+                t0 = time.perf_counter()
+                sig = tuple(prompts)
+                with self._world_lock:
+                    if self._active_world_sig != sig:
+                        import torch
+
+                        tensor_emb = torch.from_numpy(embs).to(self._world_model.device)
+                        self._world_model.model.txt_feats = tensor_emb
+                        self._world_model.model.model[-1].nc = len(items)
+                        self._world_model.model.names = {i: item.label for i, item in enumerate(items)}
+                        # Force AutoBackend predictor rebind so txt_feats & names update cleanly
+                        self._world_model.predictor = None
+                        self._active_world_sig = sig
+
+                    results = self._world_model.predict(
+                        bgr_image,
+                        conf=min(conf_thresh, min_raw_conf),
+                        iou=iou_thresh,
+                        imgsz=imgsz,
+                        verbose=False,
+                    )
+
+                rich: List[Tuple[np.ndarray, float, int, str, str, str]] = []
+                if results:
+                    boxes = results[0].boxes
+                    if boxes is not None and len(boxes) > 0:
+                        xyxy = boxes.xyxy.cpu().numpy()
+                        confs = boxes.conf.cpu().numpy()
+                        clss = boxes.cls.cpu().numpy().astype(int)
+                        for box, score, cid in zip(xyxy, confs, clss):
+                            if 0 <= cid < len(items):
+                                item: VocabularyItem = items[cid]
+                                rich.append((
+                                    box.astype(np.float32),
+                                    float(score),
+                                    int(cid),
+                                    item.label,
+                                    item.category,
+                                    "open_vocabulary",
+                                ))
+                rich = _suppress_cross_class_duplicates(rich, iou_thresh=0.72)
+                inf_ms = (time.perf_counter() - t0) * 1000.0
+                return rich, inf_ms, {
+                    "mode": resolved_mode,
+                    "detection_source": "open_vocabulary",
+                    "model": self._world_model_name,
+                    "active_classes": [item.label for item in items],
+                    "unsupported_requested": [],
+                }
+
+        # Path B: Honest COCO 80 ONNX fallback (filter strictly to requested mode / queries)
+        raw_dets, inf_ms = self.detect_frame(
+            bgr_image, conf_thresh=conf_thresh, iou_thresh=iou_thresh, imgsz=imgsz, min_raw_conf=min_raw_conf
+        )
+        allowed_labels = {item.label.lower() for item in items}
+        coco_supported = {normalize_coco_label(c)[0] for c in COCO_CLASSES}
+        unsupported_in_mode = [item.label for item in items if item.label.lower() not in coco_supported]
+
+        fallback_rich: List[Tuple[np.ndarray, float, int, str, str, str]] = []
+        for box, score, cid, raw_name in raw_dets:
+            norm_label, cat = normalize_coco_label(raw_name)
+            if resolved_mode == "custom":
+                # Match either normalized alias or raw COCO class against custom queries
+                if not any(
+                    q in (norm_label, raw_name.lower()) or norm_label in q or q in norm_label
+                    for q in allowed_labels
+                ):
+                    continue
+            elif resolved_mode != "everyday":
+                if norm_label not in allowed_labels and raw_name.lower() not in allowed_labels:
+                    continue
+            fallback_rich.append((box, score, cid, norm_label, cat, "coco"))
+
+        fallback_rich = _suppress_cross_class_duplicates(fallback_rich, iou_thresh=0.72)
+        return fallback_rich, inf_ms, {
+            "mode": resolved_mode,
+            "detection_source": "coco",
+            "model": self._model_name,
+            "active_classes": [item.label for item in items if item.label.lower() in coco_supported],
+            "unsupported_requested": unsupported_in_mode,
+        }
 
 
 detector = YOLODetector()

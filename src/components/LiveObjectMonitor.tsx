@@ -2,9 +2,11 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  BookmarkPlus,
   Box,
   Camera,
   CameraOff,
+  Check,
   ChevronDown,
   ChevronUp,
   Download,
@@ -19,6 +21,7 @@ import {
   RefreshCw,
   Repeat,
   Route,
+  Search,
   ShieldCheck,
   Sliders,
   Square,
@@ -34,6 +37,8 @@ import type {
   LiveActivityEvent,
   LiveDetectionMessage,
   LiveTrackedObject,
+  ObjectCategoryModeId,
+  ObjectCategoryModeMeta,
   VoiceAnnouncementMode,
 } from '../types';
 import { apiFetch, getWsUrl } from '../lib/api';
@@ -58,10 +63,38 @@ type CameraUiState =
   | 'Detection Error';
 
 const IMPORTANT_CLASSES = new Set([
-  'person', 'bicycle', 'car', 'motorcycle', 'bus', 'truck', 'dog', 'cat',
-  'chair', 'couch', 'dining table', 'bed', 'laptop', 'cell phone', 'bottle',
-  'cup', 'backpack', 'handbag', 'suitcase', 'traffic light', 'stop sign',
+  'person', 'bicycle', 'car', 'motorcycle', 'bus', 'truck', 'scooter', 'dog', 'cat',
+  'chair', 'table', 'sofa', 'bed', 'door', 'stairs', 'laptop', 'mobile phone',
+  'smartphone', 'water bottle', 'bottle', 'keys', 'wallet', 'spectacles', 'backpack',
+  'handbag', 'traffic light', 'road sign', 'knife', 'gas stove', 'medicine box',
+  'medicine bottle', 'first aid kit',
 ]);
+
+const PERSONAL_BELONGING_PHRASES = new Set([
+  'keys', 'wallet', 'mobile phone', 'smartphone', 'laptop', 'water bottle',
+  'spectacles', 'glasses', 'backpack', 'handbag', 'purse', 'wristwatch', 'id card',
+]);
+
+const DEFAULT_MODES: ObjectCategoryModeMeta[] = [
+  { id: 'everyday', name: 'Everyday Mode', description: 'Household, electronics, personal & kitchen items', object_count: 60, sample_objects: ['person', 'mobile phone', 'keys', 'wallet', 'water bottle', 'laptop'], all_objects: [] },
+  { id: 'home', name: 'Home Mode', description: 'Furniture, fixtures & appliances', object_count: 21, sample_objects: ['chair', 'table', 'sofa', 'bed', 'door', 'lamp'], all_objects: [] },
+  { id: 'study', name: 'Study Mode', description: 'Books, notebooks, stationery & laptops', object_count: 25, sample_objects: ['book', 'notebook', 'pen', 'laptop', 'calculator'], all_objects: [] },
+  { id: 'kitchen', name: 'Kitchen Mode', description: 'Food, utensils, containers & appliances', object_count: 29, sample_objects: ['cup', 'mug', 'bottle', 'plate', 'spoon', 'knife'], all_objects: [] },
+  { id: 'personal', name: 'Personal Belongings', description: 'Keys, wallet, phone, bags & wearables', object_count: 29, sample_objects: ['keys', 'wallet', 'mobile phone', 'spectacles', 'backpack'], all_objects: [] },
+  { id: 'travel', name: 'Travel Mode', description: 'Vehicles, signboards, stairs & transit', object_count: 21, sample_objects: ['car', 'bus', 'motorcycle', 'stairs', 'road sign'], all_objects: [] },
+  { id: 'healthcare', name: 'Healthcare Mode', description: 'Medicine boxes, bottles & first aid', object_count: 13, sample_objects: ['medicine box', 'medicine bottle', 'first aid kit'], all_objects: [] },
+  { id: 'custom', name: 'Custom Search', description: 'Search any specific everyday object', object_count: 0, sample_objects: [], all_objects: [] },
+];
+
+const QUICK_CUSTOM_QUERIES = ['keys', 'wallet', 'mobile phone', 'water bottle', 'spectacles', 'laptop', 'earphones', 'medicine bottle'];
+
+function matchesCategoryFilter(obj: LiveTrackedObject, filterVal: string): boolean {
+  if (filterVal === 'all') return true;
+  if (filterVal.startsWith('cat:')) {
+    return (obj.category ?? 'custom') === filterVal.slice(4);
+  }
+  return obj.class_name === filterVal;
+}
 
 function formatClock(date = new Date()): string {
   return date.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -144,6 +177,14 @@ export default function LiveObjectMonitor({
   const [inferenceMs, setInferenceMs] = useState<number | null>(null);
   const [uniqueTrackCount, setUniqueTrackCount] = useState(0);
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [activeMode, setActiveMode] = useState<ObjectCategoryModeId>('everyday');
+  const [customQueryInput, setCustomQueryInput] = useState('keys, wallet, water bottle');
+  const [activeCustomQueries, setActiveCustomQueries] = useState<string[]>(['keys', 'wallet', 'water bottle']);
+  const [detectionSource, setDetectionSource] = useState<'open_vocabulary' | 'coco'>('coco');
+  const [recognitionNote, setRecognitionNote] = useState<string | null>(null);
+  const [unsupportedNotice, setUnsupportedNotice] = useState<string[]>([]);
+  const [savedTrackId, setSavedTrackId] = useState<number | null>(null);
+  const [memoryToast, setMemoryToast] = useState<string | null>(null);
   const [activityLog, setActivityLog] = useState<LiveActivityEvent[]>([]);
   const [lastAnnouncement, setLastAnnouncement] = useState('');
 
@@ -152,6 +193,8 @@ export default function LiveObjectMonitor({
   const lastSpokeAtRef = useRef(0);
   const lastAnnouncementKeyRef = useRef('');
   const seenSessionIdsRef = useRef<Set<number>>(new Set());
+  const liveConfigRef = useRef({ confThresh, imgSize, activeMode, activeCustomQueries });
+  liveConfigRef.current = { confThresh, imgSize, activeMode, activeCustomQueries };
 
   const appendActivity = useCallback((text: string, kind: LiveActivityEvent['kind']) => {
     const id =
@@ -208,10 +251,7 @@ export default function LiveObjectMonitor({
       const vh = video.videoHeight || 480;
       const { offsetX, offsetY, drawW, drawH } = computeVideoRenderRect(cw, ch, vw, vh);
 
-      const visible =
-        categoryFilter === 'all'
-          ? items
-          : items.filter((d) => d.class_name === categoryFilter);
+      const visible = items.filter((d) => matchesCategoryFilter(d, categoryFilter));
 
       for (const obj of visible) {
         const [nx, ny, nw, nh] = obj.bbox_norm;
@@ -368,33 +408,41 @@ export default function LiveObjectMonitor({
       const now = Date.now();
       if (now - lastSpokeAtRef.current < cooldownSec * 1000) return;
 
-      const matchesVoiceFilter = (cls: string) =>
-        voiceMode !== 'important' || IMPORTANT_CLASSES.has(cls);
+      const matchesVoiceFilter = (d: LiveTrackedObject) =>
+        voiceMode !== 'important' || Boolean(d.important) || IMPORTANT_CLASSES.has(d.class_name);
 
       let candidateText: string | null = null;
       let candidateKey = '';
 
-      const newMatch = newlyAppeared.find((d) => matchesVoiceFilter(d.class_name));
+      const newMatch = newlyAppeared.find((d) => matchesVoiceFilter(d));
       if (newMatch) {
+        const cls = newMatch.class_name;
+        const posLow = newMatch.position.toLowerCase();
         const posPhrase =
-          newMatch.position === 'Center'
-            ? 'near the center'
-            : `near the ${newMatch.position.toLowerCase()}`;
-        candidateText = `${capitalize(newMatch.class_name)} detected ${posPhrase}.`;
-        candidateKey = `new:${newMatch.class_name}:${newMatch.position}`;
+          posLow === 'center' ? 'near the center' : `on your ${posLow}`;
+        if (PERSONAL_BELONGING_PHRASES.has(cls)) {
+          candidateText = `Your ${cls} is detected ${posPhrase}.`;
+        } else if (cls === 'person') {
+          candidateText = `A person is detected ${posLow === 'center' ? 'in front of you' : `on your ${posLow}`}.`;
+        } else {
+          const article = /^[aeiou]/i.test(cls) ? 'An' : 'A';
+          candidateText = `${article} ${cls} is detected ${posPhrase}.`;
+        }
+        candidateKey = `new:${cls}:${newMatch.position}`;
       } else if (voiceMode !== 'new') {
         for (const [cls, count] of Object.entries(nextCounts)) {
-          if (!matchesVoiceFilter(cls)) continue;
+          const matchingItem = items.find((d) => d.class_name === cls);
+          if (matchingItem && !matchesVoiceFilter(matchingItem)) continue;
           const oldCount = prevCounts[cls] ?? 0;
           if (count !== oldCount && count >= 2) {
             const numWord = count === 2 ? 'Two' : String(count);
-            candidateText = `${numWord} ${pluralize(cls)} are visible.`;
+            candidateText = `${numWord} ${pluralize(cls)} are visible in front of you.`;
             candidateKey = `count:${cls}:${count}`;
             break;
           }
         }
         if (!candidateText) {
-          const movedMatch = movedTracks.find((d) => matchesVoiceFilter(d.class_name));
+          const movedMatch = movedTracks.find((d) => matchesVoiceFilter(d));
           if (movedMatch) {
             candidateText = `${capitalize(movedMatch.class_name)} moved to the ${movedMatch.position.toLowerCase()}.`;
             candidateKey = `pos:${movedMatch.track_id}:${movedMatch.position}`;
@@ -415,9 +463,17 @@ export default function LiveObjectMonitor({
   useEffect(() => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'config', conf: confThresh, imgsz: imgSize }));
+      ws.send(
+        JSON.stringify({
+          type: 'config',
+          conf: confThresh,
+          imgsz: imgSize,
+          detect_mode: activeMode,
+          custom_queries: activeCustomQueries,
+        })
+      );
     }
-  }, [confThresh, imgSize]);
+  }, [activeCustomQueries, activeMode, confThresh, imgSize]);
 
   const closeSocket = useCallback(() => {
     if (timerRef.current !== null) {
@@ -484,11 +540,14 @@ export default function LiveObjectMonitor({
     ws.onopen = () => {
       reconnectAttemptRef.current = 0;
       setErrorMsg(null);
+      const cfg = liveConfigRef.current;
       ws.send(
         JSON.stringify({
           type: 'config',
-          conf: confThresh,
-          imgsz: imgSize,
+          conf: cfg.confThresh,
+          imgsz: cfg.imgSize,
+          detect_mode: cfg.activeMode,
+          custom_queries: cfg.activeCustomQueries,
           reset_tracker: true,
         })
       );
@@ -516,6 +575,9 @@ export default function LiveObjectMonitor({
           const nextCounts = msg.counts ?? {};
           setDetections(items);
           setCounts(nextCounts);
+          if (msg.detection_source) setDetectionSource(msg.detection_source);
+          setRecognitionNote(msg.recognition_message ?? null);
+          setUnsupportedNotice(msg.unsupported_requested ?? []);
           if (typeof msg.processing_fps === 'number') setProcessingFps(msg.processing_fps);
           if (typeof msg.inference_ms === 'number') setInferenceMs(msg.inference_ms);
           setUiState((curr) => (curr === 'Processing Frame' ? 'Detection Running' : curr));
@@ -542,7 +604,7 @@ export default function LiveObjectMonitor({
         }, delay);
       }
     };
-  }, [closeSocket, confThresh, imgSize, processTrackedUpdate]);
+  }, [closeSocket, processTrackedUpdate]);
 
   useEffect(() => {
     if (!cameraOn || paused) {
@@ -636,20 +698,32 @@ export default function LiveObjectMonitor({
       form.append('conf', String(confThresh));
       form.append('imgsz', String(imgSize));
       form.append('track', 'true');
+      form.append('mode', activeMode);
+      if (activeMode === 'custom' && activeCustomQueries.length > 0) {
+        form.append('custom_queries', activeCustomQueries.join(', '));
+      }
       const res = await apiFetch('/api/detect', { method: 'POST', body: form });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as {
         detections: LiveTrackedObject[];
         counts: Record<string, number>;
         inference_ms: number;
+        detection_source?: 'open_vocabulary' | 'coco';
+        recognition_message?: string | null;
+        unsupported_requested?: string[];
       };
       setDetections(data.detections ?? []);
       setCounts(data.counts ?? {});
       setInferenceMs(data.inference_ms);
+      if (data.detection_source) setDetectionSource(data.detection_source);
+      setRecognitionNote(data.recognition_message ?? null);
+      setUnsupportedNotice(data.unsupported_requested ?? []);
       setMobileSheetOpen(true);
       if (data.detections.length > 0 && !voiceMuted && voiceMode !== 'disabled') {
         const names = data.detections.slice(0, 3).map((d) => d.class_name).join(', ');
         speak(`Detected ${names}.`);
+      } else if (data.detections.length === 0 && !voiceMuted && voiceMode !== 'disabled') {
+        speak('Object not confidently recognized.');
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Photo detection failed.');
@@ -719,11 +793,74 @@ export default function LiveObjectMonitor({
     }
   };
 
+  const availableModes = useMemo(
+    () => (modelStatus.modes && modelStatus.modes.length > 0 ? modelStatus.modes : DEFAULT_MODES),
+    [modelStatus.modes]
+  );
+
+  const handleSelectMode = (modeId: ObjectCategoryModeId) => {
+    setActiveMode(modeId);
+    setCategoryFilter('all');
+    setUnsupportedNotice([]);
+    const label = availableModes.find((m) => m.id === modeId)?.name ?? modeId;
+    appendActivity(`Switched detection mode to ${label}.`, 'system');
+  };
+
+  const applyCustomSearch = () => {
+    const parsed = customQueryInput
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    setActiveCustomQueries(parsed);
+    setActiveMode('custom');
+    setCategoryFilter('all');
+    if (parsed.length > 0) {
+      appendActivity(`Custom search enabled for: ${parsed.join(', ')}.`, 'system');
+    }
+  };
+
+  const handleRememberObject = async (obj: LiveTrackedObject) => {
+    try {
+      let snapshotB64: string | null = null;
+      const video = videoRef.current;
+      if (video && cameraOn && video.readyState >= 2) {
+        const snap = getOffscreenCanvas(captureCanvasRef);
+        const w = Math.min(480, video.videoWidth || 480);
+        const h = Math.round(((video.videoHeight || 360) / Math.max(1, video.videoWidth || 480)) * w);
+        snap.width = w;
+        snap.height = h;
+        snap.getContext('2d')?.drawImage(video, 0, 0, w, h);
+        snapshotB64 = snap.toDataURL('image/jpeg', 0.7);
+      }
+
+      const scene = `${capitalize(obj.class_name)} observed at ${obj.position} (${activeMode} mode).`;
+      const res = await apiFetch('/api/memory/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          object: obj.class_name,
+          position: obj.position,
+          scene,
+          user_label: activeMode === 'custom' ? 'custom search' : activeMode,
+          snapshot_b64: snapshotB64,
+          confidence: obj.confidence,
+        }),
+      });
+      if (!res.ok) throw new Error('Save failed');
+      setSavedTrackId(obj.track_id);
+      setMemoryToast(`Saved "${obj.class_name}" (${obj.position}) to Find My Things.`);
+      appendActivity(`Saved ${obj.class_name} location (${obj.position}) to Personal Memory.`, 'system');
+      window.setTimeout(() => {
+        setSavedTrackId((curr) => (curr === obj.track_id ? null : curr));
+        setMemoryToast(null);
+      }, 2800);
+    } catch {
+      setErrorMsg('Could not save object observation to memory.');
+    }
+  };
+
   const filteredDetections = useMemo(
-    () =>
-      categoryFilter === 'all'
-        ? detections
-        : detections.filter((d) => d.class_name === categoryFilter),
+    () => detections.filter((d) => matchesCategoryFilter(d, categoryFilter)),
     [categoryFilter, detections]
   );
 
@@ -734,9 +871,17 @@ export default function LiveObjectMonitor({
   }, [detections]);
 
   const availableCategories = useMemo(() => {
-    const set = new Set<string>(Object.keys(counts));
-    for (const d of detections) set.add(d.class_name);
-    return ['all', ...Array.from(set).sort()];
+    const domains = new Set<string>();
+    const labels = new Set<string>(Object.keys(counts));
+    for (const d of detections) {
+      labels.add(d.class_name);
+      if (d.category) domains.add(d.category);
+    }
+    return [
+      'all',
+      ...Array.from(domains).sort().map((c) => `cat:${c}`),
+      ...Array.from(labels).sort(),
+    ];
   }, [counts, detections]);
 
   return (
@@ -746,17 +891,25 @@ export default function LiveObjectMonitor({
         <div>
           <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-[#F29A4A]">
             <Radio className="w-3.5 h-3.5" />
-            CCTV AI Surveillance &amp; Assistive Tracker
+            Everyday Object Intelligence · Live CCTV Tracker
           </div>
           <h3 className="text-lg sm:text-xl font-bold text-[#F4F5F6] mt-0.5">
             NaviVision Live Object Monitor
           </h3>
           <p className="text-xs sm:text-sm text-[#AAB6BF]">
-            See Objects. Track Movement. Understand Your Surroundings.
+            See everyday objects, track movement, filter by environment mode, and save to Find My Things.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#101820] border border-white/10 text-[#AAB6BF]">
+            <Eye className="w-3.5 h-3.5 text-[#A5B4FC]" />
+            {detectionSource === 'open_vocabulary' || modelStatus.open_vocab_loaded
+              ? 'YOLO-World Open-Vocab'
+              : modelStatus.open_vocab_status === 'available_lazy'
+                ? 'Open-Vocab Ready (Lazy)'
+                : 'COCO 80 Fallback'}
+          </span>
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#101820] border border-white/10 text-[#AAB6BF]">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
             No continuous video stored
@@ -770,6 +923,91 @@ export default function LiveObjectMonitor({
             Sync Backend
           </button>
         </div>
+      </div>
+
+      {/* Category Mode Selector & Custom Object Search */}
+      <div className="rounded-2xl border border-white/[0.08] bg-[#18232D] p-3.5 sm:p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-bold uppercase tracking-[0.14em] text-[#F29A4A]">
+            Object Category Mode
+          </span>
+          <span className="text-[11px] text-[#AAB6BF]">
+            {availableModes.find((m) => m.id === activeMode)?.description}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {availableModes.map((m) => {
+            const active = activeMode === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => handleSelectMode(m.id)}
+                className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
+                  active
+                    ? 'border-[#F29A4A] bg-[#F29A4A]/20 text-[#F29A4A]'
+                    : 'border-white/10 bg-[#101820] text-[#AAB6BF] hover:text-[#F4F5F6]'
+                }`}
+              >
+                {m.name}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-[#AAB6BF] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={customQueryInput}
+              onChange={(e) => setCustomQueryInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') applyCustomSearch();
+              }}
+              placeholder="Custom Search (comma-separated, e.g. keys, wallet, charger)..."
+              aria-label="Custom object search query"
+              className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-xl bg-[#101820] border border-white/10 focus:border-[#F29A4A]/60 outline-none text-xs sm:text-sm text-[#F4F5F6]"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={applyCustomSearch}
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-[#F29A4A] hover:bg-[#f5ad69] text-[#101820] font-semibold text-xs sm:text-sm shrink-0"
+          >
+            Search Object
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="text-[#AAB6BF] mr-1">Quick targets:</span>
+          {QUICK_CUSTOM_QUERIES.map((q) => (
+            <button
+              key={q}
+              type="button"
+              onClick={() => {
+                setCustomQueryInput(q);
+                setActiveCustomQueries([q]);
+                setActiveMode('custom');
+              }}
+              className="px-2 py-0.5 rounded-md bg-[#101820] border border-white/10 text-[#A5B4FC] hover:border-[#F29A4A]/50 capitalize"
+            >
+              {q}
+            </button>
+          ))}
+        </div>
+
+        {unsupportedNotice.length > 0 && detectionSource === 'coco' && (
+          <p className="text-[11px] text-amber-300/90 bg-amber-950/30 border border-amber-500/30 rounded-lg px-3 py-1.5">
+            Running in COCO 80 fallback runtime: items outside COCO (e.g. {unsupportedNotice.slice(0, 5).join(', ')}) require Open-Vocabulary YOLO-World weights + PyTorch runtime.
+          </p>
+        )}
+        {memoryToast && (
+          <p className="text-xs text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 rounded-lg px-3 py-1.5">
+            {memoryToast}
+          </p>
+        )}
       </div>
 
       {/* Statistics Bar */}
@@ -901,7 +1139,9 @@ export default function LiveObjectMonitor({
             {mobileSheetOpen && (
               <div className="mt-2 rounded-2xl border border-white/10 bg-[#18232D] p-3.5 space-y-2.5 max-h-72 overflow-y-auto">
                 {filteredDetections.length === 0 ? (
-                  <p className="text-xs text-[#AAB6BF] text-center py-3">No objects detected yet.</p>
+                  <p className="text-xs text-[#AAB6BF] text-center py-3">
+                    {recognitionNote ?? 'No objects detected yet.'}
+                  </p>
                 ) : (
                   filteredDetections.map((obj) => (
                     <div
@@ -913,12 +1153,23 @@ export default function LiveObjectMonitor({
                           {obj.class_name} — ID {String(obj.track_id).padStart(2, '0')}
                         </p>
                         <p className="text-xs text-[#AAB6BF]">
+                          {obj.category ? `${obj.category} · ` : ''}
                           {obj.position} · {obj.movement}
                         </p>
                       </div>
-                      <span className="text-xs font-mono font-bold text-emerald-400 shrink-0">
-                        {Math.round(obj.confidence * 100)}%
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-xs font-mono font-bold text-emerald-400">
+                          {Math.round(obj.confidence * 100)}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleRememberObject(obj)}
+                          aria-label={`Save ${obj.class_name} to Find My Things`}
+                          className="p-2 rounded-lg bg-[#18232D] border border-white/10 text-[#F29A4A]"
+                        >
+                          {savedTrackId === obj.track_id ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <BookmarkPlus className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
                     </div>
                   ))
                 )}
@@ -1103,6 +1354,9 @@ export default function LiveObjectMonitor({
               categoryFilter={categoryFilter}
               availableCategories={availableCategories}
               onCategoryChange={setCategoryFilter}
+              recognitionNote={recognitionNote}
+              savedTrackId={savedTrackId}
+              onRememberObject={(obj) => void handleRememberObject(obj)}
             />
           </div>
 
@@ -1150,12 +1404,18 @@ const LiveDetectedObjectsPanel = memo(function LiveDetectedObjectsPanel({
   categoryFilter,
   availableCategories,
   onCategoryChange,
+  recognitionNote,
+  savedTrackId,
+  onRememberObject,
 }: {
   items: LiveTrackedObject[];
   counts: Record<string, number>;
   categoryFilter: string;
   availableCategories: string[];
   onCategoryChange: (cat: string) => void;
+  recognitionNote: string | null;
+  savedTrackId: number | null;
+  onRememberObject: (obj: LiveTrackedObject) => void;
 }) {
   return (
     <div className="rounded-2xl border border-white/[0.08] bg-[#18232D] p-4 space-y-3">
@@ -1178,20 +1438,26 @@ const LiveDetectedObjectsPanel = memo(function LiveDetectedObjectsPanel({
         >
           {availableCategories.map((c) => (
             <option key={c} value={c}>
-              {c === 'all' ? 'All categories' : `${c} (${counts[c] ?? 0})`}
+              {c === 'all'
+                ? 'All categories & objects'
+                : c.startsWith('cat:')
+                  ? `Category: ${c.slice(4).replace('_', ' ')}`
+                  : `${c} (${counts[c] ?? 0})`}
             </option>
           ))}
         </select>
       </div>
 
       {items.length === 0 ? (
-        <p className="text-xs text-[#AAB6BF] py-4 text-center">No active tracked objects in frame.</p>
+        <p className="text-xs text-[#AAB6BF] py-4 text-center">
+          {recognitionNote ?? 'No active tracked objects in frame.'}
+        </p>
       ) : (
         <ul className="space-y-2 max-h-80 overflow-y-auto pr-1">
           {items.map((obj) => (
             <li key={obj.track_id} className="rounded-xl border border-white/[0.08] bg-[#101820] p-3 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <span className="font-bold text-sm text-[#F4F5F6] uppercase tracking-wide truncate">
                     {obj.class_name}
                   </span>
@@ -1199,7 +1465,25 @@ const LiveDetectedObjectsPanel = memo(function LiveDetectedObjectsPanel({
                     ID: {String(obj.track_id).padStart(2, '0')}
                   </span>
                 </div>
-                <span className="text-xs font-mono text-[#AAB6BF]">×{counts[obj.class_name] ?? 1}</span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-xs font-mono text-[#AAB6BF]">×{counts[obj.class_name] ?? 1}</span>
+                  <button
+                    type="button"
+                    onClick={() => onRememberObject(obj)}
+                    title="Save to Find My Things"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#18232D] border border-white/10 hover:border-[#F29A4A]/50 text-[10px] font-semibold text-[#F29A4A]"
+                  >
+                    {savedTrackId === obj.track_id ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-400" /> Saved
+                      </>
+                    ) : (
+                      <>
+                        <BookmarkPlus className="w-3 h-3" /> Save
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-[#AAB6BF]">
@@ -1210,7 +1494,7 @@ const LiveDetectedObjectsPanel = memo(function LiveDetectedObjectsPanel({
                   Pos: <strong className="text-[#F4F5F6]">{obj.position}</strong>
                 </span>
                 <span>
-                  Status: <strong className="text-[#F4F5F6] capitalize">{obj.status}</strong>
+                  Category: <strong className="text-[#F4F5F6] capitalize">{(obj.category ?? 'general').replace('_', ' ')}</strong>
                 </span>
                 <span>
                   Motion: <strong className="text-[#A5B4FC]">{obj.movement}</strong>

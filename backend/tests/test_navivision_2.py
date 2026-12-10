@@ -276,3 +276,144 @@ def test_local_auth_register_login_and_me(client):
     me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert me.status_code == 200
     assert me.json()["user"]["email"] == "abhay@example.com"
+
+
+def test_everyday_categories_and_structured_detection_contract(client):
+    cat_res = client.get("/api/categories")
+    assert cat_res.status_code == 200
+    modes = {m["id"]: m for m in cat_res.json()["modes"]}
+    for expected in ("everyday", "home", "study", "kitchen", "personal", "travel", "healthcare", "custom"):
+        assert expected in modes
+
+    cat_path = hf_hub_download("SpotLab/YOLOv8Detection", "test_images/cat.jpg")
+    cat_bytes = open(cat_path, "rb").read()
+
+    res = client.post(
+        "/api/detect",
+        files={"file": ("cat.jpg", cat_bytes, "image/jpeg")},
+        data={"conf": "0.3", "track": "true", "mode": "everyday", "session_id": "everyday_test"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["mode"] == "everyday"
+    assert len(body["detections"]) >= 1
+    det = body["detections"][0]
+    for key in ("object_name", "category", "confidence", "position", "tracking_id", "bounding_box", "detection_source"):
+        assert key in det
+    assert set(det["bounding_box"].keys()) == {"x1", "y1", "x2", "y2"}
+    assert det["detection_source"] in ("open_vocabulary", "coco")
+
+    # Custom query not present in cat.jpg must NOT leak unrelated classes
+    miss = client.post(
+        "/api/detect",
+        files={"file": ("cat.jpg", cat_bytes, "image/jpeg")},
+        data={"conf": "0.35", "mode": "custom", "custom_queries": "water bottle, keys"},
+    )
+    assert miss.status_code == 200
+    miss_body = miss.json()
+    for d in miss_body["detections"]:
+        assert d["object_name"] in ("water bottle", "keys")
+
+    # Blank image should return honest unrecognized notice
+    blank = np.zeros((320, 320, 3), dtype=np.uint8)
+    blank_res = client.post(
+        "/api/detect",
+        files={"file": ("blank.jpg", _encode_jpg(blank), "image/jpeg")},
+        data={"conf": "0.35", "mode": "everyday"},
+    )
+    assert blank_res.status_code == 200
+    blank_body = blank_res.json()
+    assert blank_body["detections"] == []
+    assert blank_body["recognition_message"] == "Object not confidently recognized."
+
+
+def test_websocket_live_detection_modes(client):
+    cat_path = hf_hub_download("SpotLab/YOLOv8Detection", "test_images/cat.jpg")
+    cat_bytes = open(cat_path, "rb").read()
+
+    with client.websocket_connect("/ws/live-detection") as ws:
+        status_msg = ws.receive_json()
+        assert status_msg["type"] == "status"
+        assert "open_vocab_status" in status_msg
+
+        ws.send_json({
+            "type": "config",
+            "conf": 0.3,
+            "imgsz": 480,
+            "detect_mode": "everyday",
+        })
+        ws.send_bytes(cat_bytes)
+        det_msg = ws.receive_json()
+        assert det_msg["type"] == "detections"
+        assert det_msg["detect_mode"] == "everyday"
+        assert len(det_msg["detections"]) >= 1
+        assert det_msg["detections"][0]["object_name"] == "cat"
+
+
+def test_find_anything_command_parser_and_live_memory_search(client):
+    cases = [
+        ("Navi, find my phone.", "live", "mobile phone"),
+        ("Find my water bottle.", "live", "water bottle"),
+        ("Where is my laptop?", "live", "laptop"),
+        ("Look for my keys.", "live", "keys"),
+        ("Find my backpack.", "live", "backpack"),
+        ("Search for my glasses.", "live", "spectacles"),
+        ("Find a chair.", "live", "chair"),
+        ("Locate my wallet.", "live", "wallet"),
+        ("Where did I last see my wallet?", "memory", "wallet"),
+    ]
+    for cmd, expected_method, expected_target in cases:
+        res = client.post("/api/find/parse", json={"command": cmd})
+        assert res.status_code == 200
+        data = res.json()
+        assert data["method"] == expected_method
+        assert data["target_object"] == expected_target
+
+    # Live search against real image: match & miss paths
+    cat_path = hf_hub_download("SpotLab/YOLOv8Detection", "test_images/cat.jpg")
+    cat_bytes = open(cat_path, "rb").read()
+
+    found_res = client.post(
+        "/api/find/search",
+        files={"file": ("cat.jpg", cat_bytes, "image/jpeg")},
+        data={"command": "Find my cat", "method": "live", "conf": "0.3"},
+    )
+    assert found_res.status_code == 200
+    found_json = found_res.json()
+    assert found_json["state"] in ("Object Found", "Multiple Objects Found")
+    assert len(found_json["detections"]) >= 1
+    assert "detected" in found_json["spoken"].lower()
+
+    miss_res = client.post(
+        "/api/find/search",
+        files={"file": ("cat.jpg", cat_bytes, "image/jpeg")},
+        data={"command": "Find my laptop", "method": "live", "conf": "0.35"},
+    )
+    assert miss_res.status_code == 200
+    miss_json = miss_res.json()
+    assert miss_json["state"] == "Object Not Found"
+    assert miss_json["detections"] == []
+    assert "cannot see that object in the current view" in miss_json["spoken"].lower()
+
+    # Memory search separates saved observation from live view
+    client.post(
+        "/api/memory/save",
+        json={
+            "object": "wallet",
+            "position": "Right",
+            "scene": "brown leather wallet on desk",
+            "user_label": "desk",
+        },
+    )
+    mem_res = client.post(
+        "/api/find/search",
+        data={"command": "Where did I last see my wallet?"},
+    )
+    assert mem_res.status_code == 200
+    mem_json = mem_res.json()
+    assert mem_json["method"] == "memory"
+    assert mem_json["state"] == "Object Found"
+    assert len(mem_json["matches"]) == 1
+    assert "last observed" in mem_json["spoken"].lower()
+
+

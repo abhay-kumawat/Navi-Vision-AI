@@ -48,13 +48,21 @@ def relative_position(bbox_xyxy: np.ndarray, frame_w: int, frame_h: int) -> str:
     cx = ((x1 + x2) * 0.5) / max(1, frame_w)
     cy = ((y1 + y2) * 0.5) / max(1, frame_h)
 
-    horiz = "Left" if cx < 0.33 else "Right" if cx > 0.66 else "Center"
-    vert = "Top" if cy < 0.30 else "Bottom" if cy > 0.72 else ""
+    if cx < 0.28:
+        horiz = "Left"
+    elif cx < 0.42:
+        horiz = "Center-Left"
+    elif cx <= 0.58:
+        horiz = "Center"
+    elif cx <= 0.72:
+        horiz = "Center-Right"
+    else:
+        horiz = "Right"
 
-    if vert and horiz != "Center":
-        return f"{vert} {horiz}"
-    if vert:
-        return vert
+    if cy < 0.26:
+        return "Upper area" if horiz == "Center" else f"Upper area ({horiz})"
+    if cy > 0.76:
+        return "Lower area" if horiz == "Center" else f"Lower area ({horiz})"
     return horiz
 
 
@@ -150,7 +158,7 @@ class ByteTracker:
         self,
         tracks: List[Track],
         det_boxes: np.ndarray,
-        det_classes: np.ndarray,
+        det_names: List[str],
         iou_thresh: float,
     ) -> Tuple[List[Tuple[int, int]], List[int], List[int]]:
         if not tracks or len(det_boxes) == 0:
@@ -159,9 +167,10 @@ class ByteTracker:
         track_boxes = np.stack([t.predict() for t in tracks], axis=0)
         iou = compute_iou_matrix(track_boxes, det_boxes)
 
-        # Enforce same-class matching
-        track_classes = np.array([t.class_id for t in tracks], dtype=np.int32)
-        iou = np.where(track_classes[:, None] == det_classes[None, :], iou, 0.0)
+        # Enforce same-label matching (safe even when open-vocab class indices shift)
+        track_names = np.array([t.class_name for t in tracks], dtype=object)
+        det_name_arr = np.array(det_names, dtype=object)
+        iou = np.where(track_names[:, None] == det_name_arr[None, :], iou, 0.0)
 
         cost = 1.0 - iou
         row_ind, col_ind = linear_sum_assignment(cost)
@@ -203,13 +212,13 @@ class ByteTracker:
         # Stage 1: High-confidence detections vs tracked + lost pool
         if high_dets:
             h_boxes = np.stack([d[0] for d in high_dets], axis=0)
-            h_classes = np.array([d[2] for d in high_dets], dtype=np.int32)
+            h_names = [d[3] for d in high_dets]
         else:
             h_boxes = np.zeros((0, 4), dtype=np.float32)
-            h_classes = np.zeros((0,), dtype=np.int32)
+            h_names = []
 
         matches1, unmatched_pool_idx, unmatched_high_idx = self._associate(
-            pool_tracks, h_boxes, h_classes, self.match_thresh
+            pool_tracks, h_boxes, h_names, self.match_thresh
         )
 
         updated_ids = set()
@@ -229,13 +238,13 @@ class ByteTracker:
         ]
         if low_dets:
             l_boxes = np.stack([d[0] for d in low_dets], axis=0)
-            l_classes = np.array([d[2] for d in low_dets], dtype=np.int32)
+            l_names = [d[3] for d in low_dets]
         else:
             l_boxes = np.zeros((0, 4), dtype=np.float32)
-            l_classes = np.zeros((0,), dtype=np.int32)
+            l_names = []
 
         matches2, unmatched_active_idx, _ = self._associate(
-            remaining_active, l_boxes, l_classes, max(0.35, self.match_thresh)
+            remaining_active, l_boxes, l_names, max(0.35, self.match_thresh)
         )
 
         for ti, di in matches2:
